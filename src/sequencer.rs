@@ -1,0 +1,312 @@
+//! Lock-free pattern memory and the host-synced 16th-note clock.
+//!
+//! Every track of every pattern is a `u16` bitmask (bit `n` = step `n + 1`) stored in an
+//! `AtomicU16`, so the GUI can toggle steps and the audio thread can read them without locks or
+//! allocations.
+
+use nih_plug::params::persist::PersistentField;
+use serde::{Deserialize, Serialize};
+use std::sync::atomic::{AtomicU16, AtomicU8, Ordering};
+use std::sync::Arc;
+
+use crate::NUM_VOICES;
+
+pub const NUM_STEPS: usize = 16;
+pub const NUM_PATTERNS: usize = 4;
+pub const PATTERN_NAMES: [&str; NUM_PATTERNS] = ["A", "B", "C", "D"];
+
+/// MIDI note selecting pattern A. Ableton names note 36 "C1" (middle C = C3 = 60), so
+/// C1, C#1, D1, D#1 select patterns A, B, C, D.
+pub const PATTERN_SWITCH_BASE_NOTE: u8 = 36;
+
+/// Maps an incoming MIDI note to a pattern index, if it is a pattern-switch note.
+pub fn pattern_for_note(note: u8) -> Option<usize> {
+    let idx = note.checked_sub(PATTERN_SWITCH_BASE_NOTE)? as usize;
+    (idx < NUM_PATTERNS).then_some(idx)
+}
+
+/// Plain-data snapshot of the bank, used only for (de)serializing the DAW project state.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PatternState {
+    pub active: u8,
+    /// `tracks[pattern][voice]` step bitmask.
+    pub tracks: [[u16; NUM_VOICES]; NUM_PATTERNS],
+    /// `accents[pattern]` step bitmask (global accent lane, TR-707 style).
+    pub accents: [u16; NUM_PATTERNS],
+}
+
+/// The 4 patterns, shared between the GUI and the audio thread.
+///
+/// All accesses use `Relaxed` ordering: each word is independent and nothing else is published
+/// through these stores, so only atomicity matters.
+pub struct PatternBank {
+    active: AtomicU8,
+    tracks: [[AtomicU16; NUM_VOICES]; NUM_PATTERNS],
+    accents: [AtomicU16; NUM_PATTERNS],
+}
+
+impl Default for PatternBank {
+    fn default() -> Self {
+        Self {
+            active: AtomicU8::new(0),
+            tracks: Default::default(),
+            accents: Default::default(),
+        }
+    }
+}
+
+impl PatternBank {
+    pub fn active_pattern(&self) -> usize {
+        self.active.load(Ordering::Relaxed) as usize
+    }
+
+    pub fn set_active_pattern(&self, pattern: usize) {
+        debug_assert!(pattern < NUM_PATTERNS);
+        self.active.store(pattern as u8, Ordering::Relaxed);
+    }
+
+    pub fn track_mask(&self, pattern: usize, voice: usize) -> u16 {
+        self.tracks[pattern][voice].load(Ordering::Relaxed)
+    }
+
+    pub fn accent_mask(&self, pattern: usize) -> u16 {
+        self.accents[pattern].load(Ordering::Relaxed)
+    }
+
+    pub fn is_step_on(&self, pattern: usize, voice: usize, step: usize) -> bool {
+        self.track_mask(pattern, voice) & step_bit(step) != 0
+    }
+
+    pub fn is_accent(&self, pattern: usize, step: usize) -> bool {
+        self.accent_mask(pattern) & step_bit(step) != 0
+    }
+
+    /// Flips one step. A single `fetch_xor` cannot lose concurrent edits to other steps.
+    pub fn toggle_step(&self, pattern: usize, voice: usize, step: usize) {
+        self.tracks[pattern][voice].fetch_xor(step_bit(step), Ordering::Relaxed);
+    }
+
+    pub fn toggle_accent(&self, pattern: usize, step: usize) {
+        self.accents[pattern].fetch_xor(step_bit(step), Ordering::Relaxed);
+    }
+
+    pub fn snapshot(&self) -> PatternState {
+        PatternState {
+            active: self.active_pattern() as u8,
+            tracks: std::array::from_fn(|p| std::array::from_fn(|v| self.track_mask(p, v))),
+            accents: std::array::from_fn(|p| self.accent_mask(p)),
+        }
+    }
+
+    pub fn restore(&self, state: &PatternState) {
+        self.set_active_pattern((state.active as usize).min(NUM_PATTERNS - 1));
+        for (pattern, masks) in self.tracks.iter().zip(&state.tracks) {
+            for (track, &mask) in pattern.iter().zip(masks) {
+                track.store(mask, Ordering::Relaxed);
+            }
+        }
+        for (accent, &mask) in self.accents.iter().zip(&state.accents) {
+            accent.store(mask, Ordering::Relaxed);
+        }
+    }
+}
+
+fn step_bit(step: usize) -> u16 {
+    debug_assert!(step < NUM_STEPS);
+    1 << step
+}
+
+// nih-plug calls these from the main thread when the DAW saves or loads a project, never from
+// `process()`, so building a snapshot here is fine.
+impl PersistentField<'_, PatternState> for PatternBank {
+    fn set(&self, new_value: PatternState) {
+        self.restore(&new_value);
+    }
+
+    fn map<F, R>(&self, f: F) -> R
+    where
+        F: Fn(&PatternState) -> R,
+    {
+        f(&self.snapshot())
+    }
+}
+
+impl PersistentField<'_, PatternState> for Arc<PatternBank> {
+    fn set(&self, new_value: PatternState) {
+        self.as_ref().set(new_value);
+    }
+
+    fn map<F, R>(&self, f: F) -> R
+    where
+        F: Fn(&PatternState) -> R,
+    {
+        self.as_ref().map(f)
+    }
+}
+
+/// Converts the host's musical position into sample-accurate 16th-note boundaries.
+/// Owned by the audio thread only.
+#[derive(Debug, Default)]
+pub struct StepClock {
+    /// Absolute 16th index of the last step fired, guards against host position jitter.
+    last_fired: Option<i64>,
+    /// Where we expect the next block to start, used to detect loops and relocations.
+    expected_pos16: Option<f64>,
+}
+
+/// Step boundaries falling inside one block. Yields `(sample_offset, absolute_16th_index)`.
+#[derive(Debug, Clone)]
+pub struct StepIter {
+    next: i64,
+    end: i64,
+    pos16: f64,
+    samples_per_16th: f64,
+    block_len: usize,
+}
+
+impl Iterator for StepIter {
+    type Item = (usize, i64);
+
+    fn next(&mut self) -> Option<Self::Item> {
+        if self.next >= self.end {
+            return None;
+        }
+        let step = self.next;
+        self.next += 1;
+        let offset = ((step as f64 - self.pos16) * self.samples_per_16th).round().max(0.0) as usize;
+        Some((offset.min(self.block_len.saturating_sub(1)), step))
+    }
+}
+
+/// Deviation from the expected position (in 16ths) treated as a jump rather than jitter.
+const RELOCATE_THRESHOLD_16THS: f64 = 0.25;
+
+impl StepClock {
+    pub fn reset(&mut self) {
+        *self = Self::default();
+    }
+
+    /// Returns the steps to fire in a block of `block_len` samples starting at `pos16`
+    /// (host position in 16th notes), and advances the clock past them.
+    pub fn advance(&mut self, pos16: f64, samples_per_16th: f64, block_len: usize) -> StepIter {
+        if let Some(expected) = self.expected_pos16 {
+            if (pos16 - expected).abs() > RELOCATE_THRESHOLD_16THS {
+                self.last_fired = None;
+            }
+        }
+
+        let end_pos16 = pos16 + block_len as f64 / samples_per_16th;
+        let mut next = pos16.ceil() as i64;
+        if let Some(last) = self.last_fired {
+            next = next.max(last + 1);
+        }
+        // Boundaries in [pos16, end_pos16): the one at end_pos16 belongs to the next block.
+        let end = (end_pos16.ceil() as i64).max(next);
+
+        if end > next {
+            self.last_fired = Some(end - 1);
+        }
+        self.expected_pos16 = Some(end_pos16);
+
+        StepIter {
+            next,
+            end,
+            pos16,
+            samples_per_16th,
+            block_len,
+        }
+    }
+}
+
+/// Pattern step (0..16) for an absolute 16th index; also handles negative pre-roll positions.
+pub fn pattern_step(abs_16th: i64) -> usize {
+    abs_16th.rem_euclid(NUM_STEPS as i64) as usize
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use nih_plug::params::persist::{deserialize_field, serialize_field};
+
+    #[test]
+    fn pattern_switch_notes() {
+        assert_eq!(pattern_for_note(35), None);
+        assert_eq!(pattern_for_note(36), Some(0));
+        assert_eq!(pattern_for_note(39), Some(3));
+        assert_eq!(pattern_for_note(40), None);
+    }
+
+    #[test]
+    fn toggle_and_read_steps() {
+        let bank = PatternBank::default();
+        bank.toggle_step(2, 5, 15);
+        bank.toggle_accent(2, 0);
+        assert!(bank.is_step_on(2, 5, 15));
+        assert!(!bank.is_step_on(2, 5, 14));
+        assert!(!bank.is_step_on(1, 5, 15));
+        assert!(bank.is_accent(2, 0));
+        bank.toggle_step(2, 5, 15);
+        assert!(!bank.is_step_on(2, 5, 15));
+    }
+
+    #[test]
+    fn state_roundtrip() {
+        let bank = Arc::new(PatternBank::default());
+        bank.toggle_step(0, 0, 0);
+        bank.toggle_step(3, 7, 12);
+        bank.toggle_accent(1, 4);
+        bank.set_active_pattern(2);
+
+        let json = bank.map(serialize_field).unwrap();
+        let restored = Arc::new(PatternBank::default());
+        restored.set(deserialize_field::<PatternState>(&json).unwrap());
+
+        assert_eq!(restored.snapshot(), bank.snapshot());
+    }
+
+    #[test]
+    fn restore_clamps_active_pattern() {
+        let bank = PatternBank::default();
+        let mut state = bank.snapshot();
+        state.active = 200;
+        bank.restore(&state);
+        assert_eq!(bank.active_pattern(), NUM_PATTERNS - 1);
+    }
+
+    fn collect(it: StepIter) -> Vec<(usize, i64)> {
+        it.collect()
+    }
+
+    #[test]
+    fn steps_on_boundaries_fire_once() {
+        let mut clock = StepClock::default();
+        // 100 samples per 16th, 256-sample blocks starting at 0.
+        assert_eq!(collect(clock.advance(0.0, 100.0, 256)), [(0, 0), (100, 1), (200, 2)]);
+        assert_eq!(collect(clock.advance(2.56, 100.0, 256)), [(44, 3), (144, 4), (244, 5)]);
+    }
+
+    #[test]
+    fn jitter_does_not_retrigger() {
+        let mut clock = StepClock::default();
+        assert_eq!(collect(clock.advance(0.0, 100.0, 100)), [(0, 0)]);
+        // Host reports a slightly early position: step 1 at 1.0 is still in this block.
+        assert_eq!(collect(clock.advance(0.999, 100.0, 100)), [(0, 1)]);
+        // ...and the next block starts slightly before 2.0 again, step 1 must not repeat.
+        assert_eq!(collect(clock.advance(1.999, 100.0, 100)), [(0, 2)]);
+    }
+
+    #[test]
+    fn loop_back_relocates() {
+        let mut clock = StepClock::default();
+        collect(clock.advance(60.0, 100.0, 400));
+        // Ableton loop brace jumps back to bar start.
+        assert_eq!(collect(clock.advance(0.0, 100.0, 100)), [(0, 0)]);
+    }
+
+    #[test]
+    fn pattern_step_wraps() {
+        assert_eq!(pattern_step(0), 0);
+        assert_eq!(pattern_step(17), 1);
+        assert_eq!(pattern_step(-1), 15);
+    }
+}

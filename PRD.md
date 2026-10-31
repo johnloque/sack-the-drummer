@@ -10,15 +10,50 @@ A multi-out VST3 drum machine plugin designed for the "Industrial Rave Rock" gen
 - **Routing:** 1 Master Stereo Output + 8 Individual Stereo Outputs (one per drum element) mapped for Ableton Live multi-out routing.
 
 ## 3. Drum Elements & Expressive Parameters
-The plugin synthesizes 8 distinct elements, each with a primary expressive parameter:
-1. **Kick:** Analog transient punch. *Param:* `Drive` (Waveshaping distortion).
-2. **Snare:** Noise/Oscillator mix. *Param:* `Garageness` (From tight/dry to metallic, ringing, un-tuned trash can sound ala Metallica St. Anger).
-3. **Closed Hat:** Metallic noise + tight bandpass filter. *Param:* `Decay` (Tight tick to short hiss).
-4. **Open Hat:** Same source as Closed Hat. *Param:* `Opening` (Smooth decay extension).
-5. **High Tom:** Resonant pitch-dropped sine oscillator. *Param:* `Tension` (Pitch ring duration).
-6. **Low Tom:** Deep resonant pitch-dropped oscillator. *Param:* `Tension` (Pitch ring duration).
-7. **Crash:** Complex FM/Noise cluster. *Param:* `Abrasiveness` (Digital dirt/bitcrush).
-8. **Ride:** Metallic FM modulation. *Param:* `Dirt` (Inharmonic modulation depth).
+The plugin synthesizes 8 distinct physical drum channels. Each channel exposes to the DAW:
+- **`Level`** – the channel's mix level (dB), applied to both its individual output and its contribution to the Master bus. In the GUI it is a **fader**.
+- **Exactly 3 dedicated sculpting parameters** for automated destruction and sculpting, listed below. In the GUI they are **rotary knobs**.
+
+1. **Kick** (Analog transient core)
+   - `Decay`: Controls the length of the sub-bass tail (from a short punk punk-thud to a long rave 808 sub).
+   - `Drive`: Asymmetrical waveshaping distortion for mid-range rave grit.
+   - `Detonate`: An unstable pitch-modulation circuit that forces the oscillator to distort itself through a chaotic FM feedback loop, creating a broken, blown-out speaker effect.
+
+2. **Snare** (Dual-oscillator + Dense noise burst)
+   - `Decay`: Controls the envelope length of both the oscillator snap and the noise tail.
+   - `Garageness`: Morphs the body from a tight punk snare to a ringing, metallic, un-tuned long trash can sound (ala Metallica St. Anger).
+   - `Slag/Shrapnel`: Introduces a micro-delay feedback line inside the noise generator, simulating a mechanical, shifting plate reverb or a showering of industrial metal debris.
+
+3. **Hi-Hat** (Continuous metallic cluster / Filtered noise)
+   - `Opening`: Continuous transition from an ultra-short choked tick to a wide, long, sizzling open hat.
+   - `Pitch/Choke`: Shunts the internal frequencies of the metallic cluster up or down.
+   - `Scraping`: Introduces an internal sample-and-hold downsampler that forces the hat to sound like it is being scraped or bitcrushed in real-time, stripping away the high-end polish for a lo-fi grit.
+
+4. **High Tom** (Resonant pitch-dropped triangle oscillator)
+   - `Decay`: Controls the ring time of the resonant low-mid body.
+   - `Tension`: Controls the depth and acceleration of the initial pitch-drop envelope.
+   - `Dislocate`: A hard-sync modulation parameter that forces the waveform to restart its cycle abruptly based on an internal high-frequency clock, creating screaming, synthesized harmonic overtones.
+
+5. **Low Tom** (Deep floor-shaking resonant oscillator)
+   - `Decay`: Controls the sub-frequency decay and room simulation.
+   - `Tension`: Controls pitch drop depth and low-end resonance focus.
+   - `Sub-Mutate`: Drives an sub-octave square wave square-clipper into the tom’s circuit, creating a choked, blocky, industrial sub-bass roar that threatens to tear through the mix.
+
+6. **Crash** (Chaotic FM modulation cluster + White noise)
+   - `Decay`: Controls the long wash and fadeout of the cymbal.
+   - `Abrasiveness`: Introduces digital dirt, analog clipping, and aggressive high-frequency bite.
+   - `Grit-Buffer`: Simulates a broken vintage sampler read-error, freezing a tiny micro-window of the crash's noise and looping it erratically to create a glitchy, industrial texture.
+
+7. **Ride** (Inharmonic metallic FM bell simulation)
+   - `Decay`: Controls the ring and decay of the metal cymbal body.
+   - `Dirt`: Controls modulation depth to inject industrial, unstable harmonic overtones.
+   - `Chop/Gating`: Applies an internal high-speed square-wave tremolo (audio-rate gating) to chop the tail of the ride into rhythmic, mechanical slivers.
+
+8. **Tambourine / Shaker Hybride** (Granular noise model)
+   - `Decay`: Controls the overall decay of the shaker roll or tambourine hit.
+   - `Jangle/Density`: Morphs from a loose, organic hand-shaker roll to a harsh, high-density industrial tambourine ring.
+   - `Rattle-Rust`: Adds a ring-modulation circuit tuned to unstable frequencies, making the tambourine sound like it's made of rusted metal bottle caps vibrating against concrete.
+
 
 ## 4. Global FX & Humanization
 - **Master Filters:** High-Pass Filter (HPF) and Low-Pass Filter (LPF).

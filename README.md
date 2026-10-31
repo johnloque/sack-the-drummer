@@ -7,7 +7,7 @@ Conçu spécifiquement pour le genre **Industrial Rave Rock**, ce plugin vise à
 ## ✨ Fonctionnalités clés
 
 - **Moteur 100% Synthèse Pure :** Aucun sample audio. Tous les sons de batterie sont générés mathématiquement en temps réel pour une flexibilité et une agressivité maximales.
-- **8 Éléments Ultra-Expressifs :** Kick (Drive), Snare (avec le paramètre métallique *Garageness*), Closed/Open Hats, High/Low Toms, Crash et Ride.
+- **8 Éléments Ultra-Expressifs :** Kick, Snare (avec le paramètre métallique *Garageness*), Hi-Hat, High/Low Toms, Crash, Ride et Tambourine/Shaker, chacun avec un fader de niveau (Level) et 3 potards de sculpture automatisables (Decay, Drive, Detonate, Slag/Shrapnel, Scraping, Dislocate…).
 - **Architecture Multi-Sorties :** Expose 1 sortie Master Stéréo + 8 sorties stéréo individuelles pour un routage et un traitement séparé directement dans Ableton Live.
 - **Séquenceur 16 pas intégré :** Une grille rétro inspirée des groovebox matérielles (TR-707, Tempest) avec gestion de 4 patterns (A, B, C, D) commutables à la volée via des notes MIDI externes.
 - **Traitement Global & Humanisation :** Saturation rave globale, filtres HP/LP, un moteur de Groove/Swing aléatoire, et la macro **Artillery** pour passer d'un jeu feutré à l'impact d'un batteur punk qui cogne de toutes ses forces.

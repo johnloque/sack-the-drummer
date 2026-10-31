@@ -1,0 +1,4 @@
+[alias]
+xtask = "run --package xtask --release --"
+# `cargo bundle --release` -> builds and bundles target/bundled/Sack The Drummer.vst3
+bundle = "xtask bundle sack_the_drummer"

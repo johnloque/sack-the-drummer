@@ -1,0 +1,32 @@
+[package]
+name = "sack_the_drummer"
+version = "0.1.0"
+edition = "2021"
+authors = ["johnloque"]
+description = "Pure-DSP industrial rave rock drum machine (VST3, 8 multi-outs)"
+license = "Proprietary"
+
+[workspace]
+members = ["xtask"]
+
+[lib]
+crate-type = ["cdylib", "lib"]
+
+[dependencies]
+# nih-plug is not published on crates.io; pin the git revision so builds are reproducible.
+# `assert_process_allocs` aborts debug builds on any allocation inside `process()`,
+# which enforces the real-time rule from CLAUDE.md at runtime.
+nih_plug = { git = "https://github.com/robbert-vdh/nih-plug.git", rev = "de421011f41a6d10fc8c7a6084e4f4dee0143683", default-features = false, features = ["vst3", "assert_process_allocs"] }
+# Required by nih-plug's `#[persist]` state (pattern memory). Same version nih-plug uses.
+serde = { version = "1.0", features = ["derive"] }
+# nih-plug's official vizia integration (re-exports its vizia fork). Used from Phase 4.
+nih_plug_vizia = { git = "https://github.com/robbert-vdh/nih-plug.git", rev = "de421011f41a6d10fc8c7a6084e4f4dee0143683" }
+
+[profile.release]
+lto = "thin"
+strip = "symbols"
+
+[profile.profiling]
+inherits = "release"
+debug = true
+strip = "none"
