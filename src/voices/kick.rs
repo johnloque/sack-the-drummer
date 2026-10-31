@@ -4,7 +4,7 @@
 
 use std::f32::consts::TAU;
 
-use super::{BandPass, DcBlocker, Noise};
+use super::{asym_tanh, BandPass, DcBlocker, Noise};
 
 /// Pitch sweep of the fundamental: a few semitones, like a real 22" head.
 const PITCH_START_HZ: f32 = 100.0;
@@ -205,14 +205,11 @@ fn decay_coef(tau_s: f32, sample_rate: f32) -> f32 {
     (-1.0 / (tau_s * sample_rate)).exp()
 }
 
-/// `(tanh(g*x + b) - tanh(b)) / (1 + tanh(b))`: the bias adds even harmonics,
-/// subtracting `tanh(b)` keeps 0 -> 0, and the divisor bounds the output to [-1, 1].
-/// The gain is quadratic in `drive` so low settings stay nearly clean.
+/// Asymmetrical tanh drive; the gain is quadratic in `drive` so low settings stay
+/// nearly clean.
 fn drive_shaper(x: f32, drive: f32) -> f32 {
     let gain = 1.0 + drive * drive * (DRIVE_MAX_GAIN - 1.0);
-    let bias = drive * DRIVE_MAX_BIAS;
-    let tb = bias.tanh();
-    ((gain * x + bias).tanh() - tb) / (1.0 + tb)
+    asym_tanh(x, gain, drive * DRIVE_MAX_BIAS)
 }
 
 #[cfg(test)]

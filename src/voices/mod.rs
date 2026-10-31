@@ -8,35 +8,44 @@ use crate::params::SackParams;
 use crate::NUM_VOICES;
 
 pub mod kick;
+pub mod snare;
 
 use kick::Kick;
+use snare::Snare;
 
 /// Output-bus index of each voice, matching `VOICE_NAMES`.
 pub const KICK: usize = 0;
+pub const SNARE: usize = 1;
 
 pub struct Voices {
     pub kick: Kick,
+    pub snare: Snare,
 }
 
 impl Voices {
     pub fn new(sample_rate: f32) -> Self {
         Self {
             kick: Kick::new(sample_rate),
+            snare: Snare::new(sample_rate),
         }
     }
 
     pub fn set_sample_rate(&mut self, sample_rate: f32) {
         self.kick.set_sample_rate(sample_rate);
+        self.snare.set_sample_rate(sample_rate);
     }
 
     pub fn reset(&mut self) {
         self.kick.reset();
+        self.snare.reset();
     }
 
     pub fn trigger(&mut self, voice: usize, velocity: f32) {
-        // Remaining voices land one at a time in Phase 3.
-        if voice == KICK {
-            self.kick.trigger(velocity);
+        match voice {
+            KICK => self.kick.trigger(velocity),
+            SNARE => self.snare.trigger(velocity),
+            // Remaining voices land one at a time in Phase 3.
+            _ => {}
         }
     }
 
@@ -53,6 +62,15 @@ impl Voices {
                 p.decay.smoothed.next(),
                 p.drive.smoothed.next(),
                 p.detonate.smoothed.next(),
+            );
+
+        let p = &params.snare;
+        let level = p.level.smoothed.next();
+        frame[SNARE] = level
+            * self.snare.next_sample(
+                p.decay.smoothed.next(),
+                p.garageness.smoothed.next(),
+                p.slag.smoothed.next(),
             );
 
         frame
@@ -101,6 +119,75 @@ impl DcBlocker {
 
     pub fn process(&mut self, x: f32) -> f32 {
         let y = x - self.prev_in + self.r * self.prev_out;
+        self.prev_in = x;
+        self.prev_out = y;
+        y
+    }
+}
+
+/// `(tanh(g*x + b) - tanh(b)) / (1 + tanh(b))`: the bias adds even harmonics,
+/// subtracting `tanh(b)` keeps 0 -> 0, and the divisor bounds the output to [-1, 1].
+pub fn asym_tanh(x: f32, gain: f32, bias: f32) -> f32 {
+    let tb = bias.tanh();
+    ((gain * x + bias).tanh() - tb) / (1.0 + tb)
+}
+
+/// Two-pole modal resonator: `y[n] = x[n] + 2r*cos(w)*y[n-1] - r^2*y[n-2]`.
+/// The output is scaled by `sin(w)` so an impulse rings at the same amplitude
+/// whatever the decay time.
+#[derive(Debug, Default, Clone)]
+pub struct Resonator {
+    b1: f32,
+    b2: f32,
+    norm: f32,
+    y1: f32,
+    y2: f32,
+}
+
+impl Resonator {
+    /// `tau_s` is the amplitude decay time constant of the ringing.
+    pub fn set(&mut self, freq_hz: f32, tau_s: f32, sample_rate: f32) {
+        let w = TAU * freq_hz.min(0.45 * sample_rate) / sample_rate;
+        let r = (-1.0 / (tau_s * sample_rate)).exp();
+        self.b1 = 2.0 * r * w.cos();
+        self.b2 = -r * r;
+        self.norm = w.sin();
+    }
+
+    pub fn reset(&mut self) {
+        self.y1 = 0.0;
+        self.y2 = 0.0;
+    }
+
+    pub fn process(&mut self, x: f32) -> f32 {
+        let y = x + self.b1 * self.y1 + self.b2 * self.y2;
+        self.y2 = self.y1;
+        self.y1 = y;
+        y * self.norm
+    }
+}
+
+/// One-pole high-pass: `y[n] = a * (y[n-1] + x[n] - x[n-1])`.
+#[derive(Debug, Default)]
+pub struct HighPass {
+    a: f32,
+    prev_in: f32,
+    prev_out: f32,
+}
+
+impl HighPass {
+    pub fn set(&mut self, cutoff_hz: f32, sample_rate: f32) {
+        let rc = 1.0 / (TAU * cutoff_hz);
+        self.a = rc / (rc + 1.0 / sample_rate);
+    }
+
+    pub fn reset(&mut self) {
+        self.prev_in = 0.0;
+        self.prev_out = 0.0;
+    }
+
+    pub fn process(&mut self, x: f32) -> f32 {
+        let y = self.a * (self.prev_out + x - self.prev_in);
         self.prev_in = x;
         self.prev_out = y;
         y
@@ -174,6 +261,24 @@ mod tests {
         assert!(samples.iter().all(|s| (-1.0..1.0).contains(s)));
         let mean = samples.iter().sum::<f32>() / samples.len() as f32;
         assert!(mean.abs() < 0.01);
+    }
+
+    #[test]
+    fn resonator_rings_at_its_frequency_and_decays() {
+        let sr = 48_000.0;
+        let mut res = Resonator::default();
+        res.set(200.0, 0.05, sr);
+        let out: Vec<f32> = (0..9_600)
+            .map(|n| res.process(if n == 0 { 1.0 } else { 0.0 }))
+            .collect();
+        // Impulse-normalized: first peak close to 1 regardless of decay.
+        let first_peak = out[..240].iter().fold(0.0f32, |m, s| m.max(s.abs()));
+        assert!((first_peak - 1.0).abs() < 0.1, "first peak {first_peak}");
+        // 200 Hz over 0.1 s -> 20 upward zero crossings.
+        let ups = out[..4_800].windows(2).filter(|p| p[0] < 0.0 && p[1] >= 0.0).count();
+        assert!((19..=21).contains(&ups), "{ups} crossings");
+        // tau = 50 ms: about e^-3.75 ~ 0.023 left after 0.19 s.
+        assert!(out[9_000..].iter().all(|s| s.abs() < 0.03));
     }
 
     #[test]

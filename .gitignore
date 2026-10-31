@@ -1,2 +1,5 @@
 /target
 .DS_Store
+
+# Reference samples for DSP comparison only (never shipped in the plugin)
+/reference/
