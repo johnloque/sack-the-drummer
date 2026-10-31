@@ -1,12 +1,15 @@
 use nih_plug::prelude::*;
+use std::ops::Range;
 use std::sync::atomic::{AtomicI8, Ordering};
 use std::sync::Arc;
 
 pub mod params;
 pub mod sequencer;
+pub mod voices;
 
 use params::SackParams;
 use sequencer::{pattern_for_note, pattern_step, StepClock, NUM_STEPS};
+use voices::Voices;
 
 /// Number of drum voices. Each voice gets its own stereo aux output.
 pub const NUM_VOICES: usize = 8;
@@ -23,10 +26,15 @@ pub const VOICE_NAMES: [&str; NUM_VOICES] = [
     "Tambourine",
 ];
 
+/// Hit velocities until the Artillery macro takes over in Phase 3.
+const ACCENT_VELOCITY: f32 = 1.0;
+const NORMAL_VELOCITY: f32 = 0.7;
+
 pub struct SackTheDrummer {
     params: Arc<SackParams>,
     sample_rate: f32,
     clock: StepClock,
+    voices: Voices,
     /// Pattern step currently playing (0..16), or -1 when the transport is stopped.
     /// Written by the audio thread, read by the GUI playhead in Phase 4.
     playhead: Arc<AtomicI8>,
@@ -38,6 +46,7 @@ impl Default for SackTheDrummer {
             params: Arc::new(SackParams::default()),
             sample_rate: 44_100.0,
             clock: StepClock::default(),
+            voices: Voices::new(44_100.0),
             playhead: Arc::new(AtomicI8::new(-1)),
         }
     }
@@ -85,12 +94,13 @@ impl Plugin for SackTheDrummer {
         _context: &mut impl InitContext<Self>,
     ) -> bool {
         self.sample_rate = buffer_config.sample_rate;
-        // Phase 3: preallocate voice/DSP state here (never in `process()`).
+        self.voices.set_sample_rate(self.sample_rate);
         true
     }
 
     fn reset(&mut self) {
         self.clock.reset();
+        self.voices.reset();
         self.playhead.store(-1, Ordering::Relaxed);
     }
 
@@ -112,7 +122,10 @@ impl Plugin for SackTheDrummer {
 
         // MIDI events are interleaved with step boundaries by sample offset, so a
         // pattern-switch note placed on a step applies before that step plays.
+        // Audio is rendered in segments between steps so each hit starts on its
+        // exact sample.
         let mut next_event = context.next_event();
+        let mut rendered = 0;
         match timing {
             Some((pos16, samples_per_16th)) => {
                 for (offset, abs_16th) in self.clock.advance(pos16, samples_per_16th, block_len) {
@@ -123,7 +136,9 @@ impl Plugin for SackTheDrummer {
                         self.handle_event(event);
                         next_event = context.next_event();
                     }
-                    self.fire_step(pattern_step(abs_16th), offset);
+                    self.render(buffer, aux, rendered..offset);
+                    rendered = offset;
+                    self.fire_step(pattern_step(abs_16th));
                 }
             }
             None => {
@@ -136,15 +151,8 @@ impl Plugin for SackTheDrummer {
             next_event = context.next_event();
         }
 
-        // Output buffers are not guaranteed to be zeroed by the host.
-        for channel in buffer.as_slice() {
-            channel.fill(0.0);
-        }
-        for voice_bus in aux.outputs.iter_mut() {
-            for channel in voice_bus.as_slice() {
-                channel.fill(0.0);
-            }
-        }
+        // Tails keep ringing after the transport stops.
+        self.render(buffer, aux, rendered..block_len);
 
         ProcessStatus::Normal
     }
@@ -159,16 +167,40 @@ impl SackTheDrummer {
         }
     }
 
-    fn fire_step(&mut self, step: usize, _offset: usize) {
+    fn fire_step(&mut self, step: usize) {
         debug_assert!(step < NUM_STEPS);
         self.playhead.store(step as i8, Ordering::Relaxed);
 
         let bank = &self.params.patterns;
         let pattern = bank.active_pattern();
-        let _accent = bank.is_accent(pattern, step);
+        let velocity = if bank.is_accent(pattern, step) {
+            ACCENT_VELOCITY
+        } else {
+            NORMAL_VELOCITY
+        };
         for voice in 0..NUM_VOICES {
             if bank.is_step_on(pattern, voice, step) {
-                // Phase 3: trigger `voice` at sample `_offset` with `_accent`.
+                self.voices.trigger(voice, velocity);
+            }
+        }
+    }
+
+    /// Writes each voice (mono, duplicated to L/R) to its own output and sums
+    /// all voices into the Master. Overwrites the range, since host buffers are
+    /// not guaranteed to be zeroed.
+    fn render(&mut self, buffer: &mut Buffer, aux: &mut AuxiliaryBuffers, range: Range<usize>) {
+        let master = buffer.as_slice();
+        for i in range {
+            let frame = self.voices.next_frame(&self.params);
+            let mut mix = 0.0;
+            for (voice_bus, &sample) in aux.outputs.iter_mut().zip(&frame) {
+                for channel in voice_bus.as_slice() {
+                    channel[i] = sample;
+                }
+                mix += sample;
+            }
+            for channel in master.iter_mut() {
+                channel[i] = mix;
             }
         }
     }
