@@ -8,6 +8,9 @@
 - **Check code syntax:** `cargo check`
 - **Build Development:** `cargo build`
 - **Build & Bundle VST3:** `cargo bundle --release`
+- Run static analysis (Linter): `cargo clippy`
+- Run unit tests: `cargo test`
+- Run standalone plugin (if configured): `cargo run`
 
 ## Coding Guidelines
 - **Safety First:** Rely on Rust's compiler to ensure thread safety. If a borrow checker or concurrency error occurs, fix the architecture rather than using unsafe bypasses.
