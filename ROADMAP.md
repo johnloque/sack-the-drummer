@@ -13,7 +13,7 @@
   - [x] Implement host-synchronized timing (tracking song BPM and current 16th note step).
 
 - [ ] **Phase 3: DSP Pure Synthesis Engine**
-  - [ ] Implement Kick (Decay/Drive/Detonate) & Snare (Decay/Garageness/Slag) DSP models.
+  - [x] Implement Kick (Decay/Drive/Detonate) & Snare (Decay/Garageness/Slag) DSP models.
   - [ ] Implement Hi-Hat (Opening/Pitch/Scraping) & Toms (Decay/Tension/Dislocate, Sub-Mutate) DSP models.
   - [ ] Implement Cymbals (Crash: Grit-Buffer, Ride: Chop) & Tambourine/Shaker (Jangle/Rattle-Rust) DSP models.
   - [ ] Implement Global FX chain (HPF/LPF, Saturation, Groove, Artillery).

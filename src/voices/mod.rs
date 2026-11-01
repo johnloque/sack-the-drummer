@@ -7,19 +7,23 @@ use std::f32::consts::TAU;
 use crate::params::SackParams;
 use crate::NUM_VOICES;
 
+pub mod hihat;
 pub mod kick;
 pub mod snare;
 
+use hihat::HiHat;
 use kick::Kick;
 use snare::Snare;
 
 /// Output-bus index of each voice, matching `VOICE_NAMES`.
 pub const KICK: usize = 0;
 pub const SNARE: usize = 1;
+pub const HIHAT: usize = 2;
 
 pub struct Voices {
     pub kick: Kick,
     pub snare: Snare,
+    pub hihat: HiHat,
 }
 
 impl Voices {
@@ -27,23 +31,27 @@ impl Voices {
         Self {
             kick: Kick::new(sample_rate),
             snare: Snare::new(sample_rate),
+            hihat: HiHat::new(sample_rate),
         }
     }
 
     pub fn set_sample_rate(&mut self, sample_rate: f32) {
         self.kick.set_sample_rate(sample_rate);
         self.snare.set_sample_rate(sample_rate);
+        self.hihat.set_sample_rate(sample_rate);
     }
 
     pub fn reset(&mut self) {
         self.kick.reset();
         self.snare.reset();
+        self.hihat.reset();
     }
 
     pub fn trigger(&mut self, voice: usize, velocity: f32) {
         match voice {
             KICK => self.kick.trigger(velocity),
             SNARE => self.snare.trigger(velocity),
+            HIHAT => self.hihat.trigger(velocity),
             // Remaining voices land one at a time in Phase 3.
             _ => {}
         }
@@ -71,6 +79,15 @@ impl Voices {
                 p.decay.smoothed.next(),
                 p.garageness.smoothed.next(),
                 p.slag.smoothed.next(),
+            );
+
+        let p = &params.hihat;
+        let level = p.level.smoothed.next();
+        frame[HIHAT] = level
+            * self.hihat.next_sample(
+                p.opening.smoothed.next(),
+                p.pitch.smoothed.next(),
+                p.scraping.smoothed.next(),
             );
 
         frame

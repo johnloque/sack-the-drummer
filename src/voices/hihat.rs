@@ -1,0 +1,512 @@
+//! Hi-Hat: a metallic cluster of six inharmonic band-limited squares, ring-modulated
+//! in pairs (hundreds of dense partials, no note) plus a little air noise, shaped
+//! by a band-pass and a high-pass. `Opening` glides from a bright choked tick to a
+//! darker, long wash with plates rubbing against each other. `Pitch` shifts the
+//! whole cluster and its filters. `Scraping` is a jittery sample-and-hold
+//! downsampler with no anti-aliasing.
+
+use std::f32::consts::TAU;
+
+use super::{BandPass, HighPass, Noise};
+
+// ---- Metallic cluster --------------------------------------------------------
+
+/// Mutually inharmonic oscillator frequencies (Hz at Pitch 0). Only their upper
+/// harmonics and intermodulation products survive the filters.
+const CLUSTER_HZ: [f32; 6] = [317.0, 421.0, 529.0, 613.0, 787.0, 1_031.0];
+/// Plain sum of the squares vs ring products of the pairs (0x1, 2x3, 4x5).
+const SQUARE_MIX: f32 = 0.15;
+const RING_MIX: f32 = 1.0;
+/// Open hats are a metallic wash, not a chord: the cluster fades out by this much
+/// as Opening goes across `CLUSTER_FADE_RANGE` (its low square partials ring like
+/// a bell once the filters open). Closed and half-open hats keep it.
+const CLUSTER_FADE: f32 = 0.85;
+const CLUSTER_FADE_RANGE: (f32, f32) = (0.4, 0.8);
+/// Metallic formants on the open wash: broad resonances (Hz at Pitch 0, Q, gain)
+/// on the bumps of the open reference (peak at 4 kHz). Wide enough to stay noise
+/// ("tsss" vowels), not notes. They fade in as the cluster fades out.
+const FORMANTS: [(f32, f32, f32); 6] = [
+    (2_050.0, 6.0, 1.0),
+    (2_900.0, 6.0, 0.8),
+    (3_700.0, 5.0, 0.8),
+    (4_200.0, 4.0, 1.0),
+    (5_600.0, 4.0, 0.7),
+    (8_000.0, 3.0, 0.5),
+];
+/// Share of the open wash that goes through the formants; the rest stays plain
+/// noise for the top end.
+const FORMANT_SHARE: f32 = 0.75;
+/// Makes up for the power the narrow formants take out of the noise.
+const FORMANT_GAIN: f32 = 1.5;
+/// Plates rattling against each other when open: random micro-contacts (Poisson,
+/// this many per second, random strength) each start a tiny decay, and that
+/// crackle modulates the wash (normalized to its mean, so only the texture
+/// changes): grainy sizzle instead of smooth noise.
+const GRAIN_RATE_HZ: f32 = 2_000.0;
+const GRAIN_TAU_S: f32 = 0.0004;
+const GRAIN_DEPTH: f32 = 0.6;
+const GRAIN_CEILING: f32 = 2.5;
+/// White noise for air between the partials, at closed and fully open.
+const AIR_MIX: (f32, f32) = (0.8, 1.6);
+/// Open plates shimmer: each oscillator's frequency wobbles randomly (noise
+/// low-passed at this rate, up to this relative depth when fully open), which
+/// smears every partial into a band instead of a chiming line.
+const WOBBLE_HZ: f32 = 300.0;
+const WOBBLE_DEPTH: f32 = 0.07;
+
+// ---- Opening ---------------------------------------------------------------------
+
+/// Amplitude decay time constant: choked tick (707 closed reference: -20 dB in
+/// ~50 ms) to long open wash (RATM open reference: tau ~0.35 s at ~70%).
+const DECAY_S: (f32, f32) = (0.018, 1.2);
+/// Band-pass centre and Q: closed is bright and narrow (centroid ~11.5 kHz in the
+/// reference), open darker and wider (centroid ~6 kHz, energy down to 2 kHz).
+const BAND_HZ: (f32, f32) = (10_500.0, 5_000.0);
+const BAND_Q: (f32, f32) = (0.9, 0.7);
+/// Two one-pole high-passes in series.
+const HIGH_PASS_HZ: (f32, f32) = (9_500.0, 800.0);
+/// Plates rubbing when open: irregular amplitude modulation.
+/// Bloom: the filters start at the closed setting on each hit and relax to the
+/// Opening setting with this time constant, so the hit starts bright and the wash
+/// widens down into the mids afterwards (reference: mids arrive after ~30 ms).
+const BLOOM_TAU_S: f32 = 0.012;
+const RUB_DEPTH: f32 = 0.35;
+const RUB_PERIOD_S: f32 = 0.07;
+const RUB_TAU_S: f32 = 0.025;
+/// Harder hits are brighter: the band-pass centre is scaled by
+/// `1 - VELOCITY_DARKEN * (1 - velocity)`.
+const VELOCITY_DARKEN: f32 = 0.25;
+/// Attack, linear in Opening squared: a choked hat ticks at once, open plates
+/// bloom (reference at ~70%: -10 dB at 10 ms, peak at 20-40 ms). An instant open
+/// attack sounds like a snare.
+const ATTACK_S: (f32, f32) = (0.0001, 0.040);
+
+// ---- Scraping ----------------------------------------------------------------------
+
+/// Sample-and-hold period range in samples at 48 kHz (scaled with the sample rate):
+/// full resolution to a ~3 kHz rate.
+const HOLD_SAMPLES_48K: (f32, f32) = (1.0, 16.0);
+/// Random change of each hold period, and slow drift of the rate ("scraped").
+const HOLD_JITTER: f32 = 0.3;
+const HOLD_DRIFT_DEPTH: f32 = 0.4;
+const HOLD_DRIFT_PERIOD_S: f32 = 0.09;
+const HOLD_DRIFT_TAU_S: f32 = 0.04;
+
+/// The open filters pass more of the cluster: trimmed by this glide over Opening
+/// so a wide-open hat does not peak far above a closed one.
+const OPENING_TRIM: (f32, f32) = (1.0, 0.38);
+/// Output trim so peaks sit near the other voices.
+const OUTPUT_GAIN: f32 = 1.8;
+/// Oscillator and filter coefficients are refreshed at this control rate (in samples).
+const CONTROL_PERIOD: u32 = 16;
+/// Below this the envelope is inaudible (-80 dB) and the voice goes idle.
+const SILENCE: f32 = 1e-4;
+/// Keeps every filter well below Nyquist when Pitch pushes them up.
+const MAX_FILTER_RATIO: f32 = 0.45;
+
+pub struct HiHat {
+    sample_rate: f32,
+    attack_step: f32,
+    wobble_coef: f32,
+    /// Per control period, not per sample.
+    bloom_coef: f32,
+    bloom: f32,
+    grain_chance: f32,
+    grain_coef: f32,
+    grain: f32,
+    wobble_norm: f32,
+    /// Opening squared: open-only behaviours stay out of closed and half-open hats.
+    openness: f32,
+    rub_coef: f32,
+    rub_period: u32,
+    drift_coef: f32,
+    drift_period: u32,
+
+    active: bool,
+    velocity: f32,
+    ramp: f32,
+    env: f32,
+    env_coef: f32,
+    trim: f32,
+    cluster_gain: f32,
+    /// 0 for closed and half-open, 1 for open: cluster out, formants in.
+    wash: f32,
+    control_counter: u32,
+
+    phases: [f32; CLUSTER_HZ.len()],
+    wobbles: [f32; CLUSTER_HZ.len()],
+    incs: [f32; CLUSTER_HZ.len()],
+
+    rub: f32,
+    rub_target: f32,
+    rub_counter: u32,
+
+    hold_phase: f32,
+    hold_step: f32,
+    held: f32,
+    drift: f32,
+    drift_target: f32,
+    drift_counter: u32,
+
+    noise: Noise,
+    rng: Noise,
+    wobble_noise: Noise,
+    grain_noise: Noise,
+    band: BandPass,
+    formants: [BandPass; FORMANTS.len()],
+    hp1: HighPass,
+    hp2: HighPass,
+}
+
+impl HiHat {
+    pub fn new(sample_rate: f32) -> Self {
+        let mut hat = Self {
+            sample_rate,
+            attack_step: 0.0,
+            wobble_coef: 0.0,
+            bloom_coef: 0.0,
+            bloom: 0.0,
+            grain_chance: 0.0,
+            grain_coef: 0.0,
+            grain: 0.0,
+            wobble_norm: 0.0,
+            openness: 0.0,
+            rub_coef: 0.0,
+            rub_period: 1,
+            drift_coef: 0.0,
+            drift_period: 1,
+            active: false,
+            velocity: 0.0,
+            ramp: 0.0,
+            env: 0.0,
+            env_coef: 0.0,
+            trim: 0.0,
+            cluster_gain: 1.0,
+            wash: 0.0,
+            control_counter: 0,
+            // Spread start phases so the squares never all switch together.
+            phases: [0.0, 0.17, 0.41, 0.63, 0.29, 0.83],
+            incs: [0.0; CLUSTER_HZ.len()],
+            wobbles: [0.0; CLUSTER_HZ.len()],
+            rub: 0.0,
+            rub_target: 0.0,
+            rub_counter: 0,
+            hold_phase: 0.0,
+            hold_step: 1.0,
+            held: 0.0,
+            drift: 0.0,
+            drift_target: 0.0,
+            drift_counter: 0,
+            noise: Noise::new(0x6869_6861),
+            rng: Noise::new(0x7363_7270),
+            wobble_noise: Noise::new(0x776f_6262),
+            grain_noise: Noise::new(0x6772_6e73),
+            band: BandPass::default(),
+            formants: Default::default(),
+            hp1: HighPass::default(),
+            hp2: HighPass::default(),
+        };
+        hat.set_sample_rate(sample_rate);
+        hat
+    }
+
+    pub fn set_sample_rate(&mut self, sample_rate: f32) {
+        self.sample_rate = sample_rate;
+        self.wobble_coef = 1.0 - (-TAU * WOBBLE_HZ / sample_rate).exp();
+        self.bloom_coef = decay_coef(BLOOM_TAU_S, sample_rate / CONTROL_PERIOD as f32);
+        self.grain_chance = GRAIN_RATE_HZ / sample_rate;
+        self.grain_coef = decay_coef(GRAIN_TAU_S, sample_rate);
+        // One-pole low-passed uniform noise has a variance of (1/3) * c / (2 - c):
+        // normalize it to a unit standard deviation.
+        let c = self.wobble_coef;
+        self.wobble_norm = 1.0 / (c / (3.0 * (2.0 - c))).sqrt();
+        self.rub_coef = 1.0 - decay_coef(RUB_TAU_S, sample_rate);
+        self.rub_period = ((RUB_PERIOD_S * sample_rate) as u32).max(1);
+        self.drift_coef = 1.0 - decay_coef(HOLD_DRIFT_TAU_S, sample_rate);
+        self.drift_period = ((HOLD_DRIFT_PERIOD_S * sample_rate) as u32).max(1);
+        // Force a coefficient refresh on the next sample.
+        self.control_counter = 0;
+    }
+
+    pub fn reset(&mut self) {
+        self.active = false;
+        self.env = 0.0;
+        self.held = 0.0;
+        self.band.reset();
+        self.formants.iter_mut().for_each(BandPass::reset);
+        self.hp1.reset();
+        self.hp2.reset();
+    }
+
+    /// Restarts the envelope. The oscillators keep running, so a new hit chokes
+    /// the previous one without a click, like a real hi-hat.
+    pub fn trigger(&mut self, velocity: f32) {
+        self.active = true;
+        self.velocity = velocity;
+        self.ramp = 0.0;
+        self.env = 1.0;
+        self.bloom = 1.0;
+        self.control_counter = 0;
+    }
+
+    /// Renders one sample. `opening` and `scraping` are normalized 0..1, `pitch`
+    /// is in semitones.
+    pub fn next_sample(&mut self, opening: f32, pitch: f32, scraping: f32) -> f32 {
+        if !self.active {
+            return 0.0;
+        }
+        if self.control_counter == 0 {
+            self.update_coefficients(opening, pitch);
+        }
+        self.control_counter = (self.control_counter + 1) % CONTROL_PERIOD;
+
+        // ---- Metallic cluster ------------------------------------------------
+        let mut squares = [0.0; CLUSTER_HZ.len()];
+        let depth = WOBBLE_DEPTH * self.openness * self.wobble_norm;
+        for (((sq, phase), wobble), &inc) in
+            squares.iter_mut().zip(&mut self.phases).zip(&mut self.wobbles).zip(&self.incs)
+        {
+            let inc = if depth > 0.0 {
+                *wobble += self.wobble_coef * (self.wobble_noise.next_sample() - *wobble);
+                inc * (1.0 + depth * *wobble)
+            } else {
+                inc
+            };
+            *sq = blep_square(*phase, inc);
+            *phase += inc;
+            if *phase >= 1.0 {
+                *phase -= 1.0;
+            }
+        }
+        let sum: f32 = squares.iter().sum::<f32>() / CLUSTER_HZ.len() as f32;
+        let ring = (squares[0] * squares[1] + squares[2] * squares[3] + squares[4] * squares[5]) / 3.0;
+        let air = AIR_MIX.0 + (AIR_MIX.1 - AIR_MIX.0) * self.openness;
+        let cluster = (sum * SQUARE_MIX + ring * RING_MIX) * self.cluster_gain;
+        let air = self.noise.next_sample() * air;
+        let air = if self.wash > 0.0 {
+            let mut voiced = 0.0;
+            for (f, &(_, _, gain)) in self.formants.iter_mut().zip(&FORMANTS) {
+                voiced += f.process(air) * gain;
+            }
+            air + (voiced * FORMANT_GAIN - air) * self.wash * FORMANT_SHARE
+        } else {
+            air
+        };
+        let air = if self.wash > 0.0 {
+            // Mean of the crackle: rate * tau * mean strength (1/2).
+            let mean = GRAIN_RATE_HZ * GRAIN_TAU_S * 0.5;
+            if 0.5 + 0.5 * self.grain_noise.next_sample() < self.grain_chance {
+                self.grain += 0.5 + 0.5 * self.grain_noise.next_sample();
+            }
+            self.grain *= self.grain_coef;
+            let depth = GRAIN_DEPTH * self.wash;
+            // Soft ceiling: pile-ups of contacts would otherwise spike the peak.
+            let crackle = GRAIN_CEILING * (self.grain / mean / GRAIN_CEILING).tanh();
+            air * (1.0 - depth + depth * crackle)
+        } else {
+            air
+        };
+        let metal = cluster + air;
+
+        let shaped = self.hp2.process(self.hp1.process(self.band.process(metal)));
+
+        // ---- Envelope, with the plates rubbing when open ----------------------
+        self.ramp = (self.ramp + self.attack_step).min(1.0);
+        self.rub_counter += 1;
+        if self.rub_counter >= self.rub_period {
+            self.rub_counter = 0;
+            self.rub_target = 0.5 + 0.5 * self.rng.next_sample();
+        }
+        self.rub += self.rub_coef * (self.rub_target - self.rub);
+        let rub = 1.0 - RUB_DEPTH * opening * self.rub;
+        let out = shaped * self.ramp * self.env * rub * self.velocity * self.trim;
+        self.env *= self.env_coef;
+
+        // ---- Scraping: jittery sample-and-hold ----------------------------------
+        let out = if scraping > 0.0 { self.scrape(out, scraping) } else { out };
+
+        if self.env < SILENCE {
+            self.active = false;
+        }
+        out
+    }
+
+    /// Recomputes oscillator increments, filters and decay from the knobs.
+    fn update_coefficients(&mut self, opening: f32, pitch: f32) {
+        let sr = self.sample_rate;
+        let ratio = (pitch / 12.0).exp2();
+        for (inc, &hz) in self.incs.iter_mut().zip(&CLUSTER_HZ) {
+            *inc = hz * ratio / sr;
+        }
+        let max_hz = MAX_FILTER_RATIO * sr;
+        let brightness = 1.0 - VELOCITY_DARKEN * (1.0 - self.velocity);
+        // Filter setting, blooming from closed towards `opening` after each hit.
+        let tone = opening * (1.0 - self.bloom * opening * opening);
+        self.bloom *= self.bloom_coef;
+        let band_hz = (glide(BAND_HZ, tone) * ratio * brightness).min(max_hz);
+        let q = BAND_Q.0 + (BAND_Q.1 - BAND_Q.0) * tone;
+        self.band.set(band_hz, q, sr);
+        let hp_hz = (glide(HIGH_PASS_HZ, tone) * ratio).min(max_hz);
+        self.hp1.set(hp_hz, sr);
+        self.hp2.set(hp_hz, sr);
+        self.env_coef = decay_coef(glide(DECAY_S, opening), sr);
+        self.openness = opening * opening;
+        let attack_s = ATTACK_S.0 + (ATTACK_S.1 - ATTACK_S.0) * self.openness;
+        self.attack_step = 1.0 / (attack_s * sr);
+        self.trim = glide(OPENING_TRIM, opening) * OUTPUT_GAIN;
+        let (lo, hi) = CLUSTER_FADE_RANGE;
+        let t = ((opening - lo) / (hi - lo)).clamp(0.0, 1.0);
+        self.wash = t * t * (3.0 - 2.0 * t);
+        self.cluster_gain = 1.0 - CLUSTER_FADE * self.wash;
+        for (f, &(hz, q, _)) in self.formants.iter_mut().zip(&FORMANTS) {
+            f.set((hz * ratio).min(max_hz), q, sr);
+        }
+    }
+
+    /// Holds the input for a jittered, drifting number of samples.
+    fn scrape(&mut self, input: f32, scraping: f32) -> f32 {
+        self.drift_counter += 1;
+        if self.drift_counter >= self.drift_period {
+            self.drift_counter = 0;
+            self.drift_target = self.rng.next_sample();
+        }
+        self.drift += self.drift_coef * (self.drift_target - self.drift);
+
+        self.hold_phase += self.hold_step;
+        if self.hold_phase >= 1.0 {
+            self.hold_phase -= 1.0;
+            self.held = input;
+            let scale = self.sample_rate / 48_000.0;
+            let period = glide(HOLD_SAMPLES_48K, scraping)
+                * scale
+                * (1.0 + HOLD_JITTER * self.rng.next_sample())
+                * (1.0 + HOLD_DRIFT_DEPTH * scraping * self.drift);
+            self.hold_step = 1.0 / period.max(1.0);
+        }
+        self.held
+    }
+}
+
+/// Band-limited square (PolyBLEP): `phase` in [0, 1), `inc` = frequency / sample rate.
+fn blep_square(phase: f32, inc: f32) -> f32 {
+    let naive = if phase < 0.5 { 1.0 } else { -1.0 };
+    naive + poly_blep(phase, inc) - poly_blep((phase + 0.5) % 1.0, inc)
+}
+
+/// Polynomial correction around a discontinuity at phase 0.
+fn poly_blep(t: f32, dt: f32) -> f32 {
+    if t < dt {
+        let t = t / dt;
+        2.0 * t - t * t - 1.0
+    } else if t > 1.0 - dt {
+        let t = (t - 1.0) / dt;
+        t * t + 2.0 * t + 1.0
+    } else {
+        0.0
+    }
+}
+
+/// Exponential knob mapping between `range.0` and `range.1`.
+fn glide(range: (f32, f32), x: f32) -> f32 {
+    range.0 * (range.1 / range.0).powf(x)
+}
+
+/// Per-sample multiplier for an exponential decay with time constant `tau_s`.
+fn decay_coef(tau_s: f32, sample_rate: f32) -> f32 {
+    (-1.0 / (tau_s * sample_rate)).exp()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const SR: f32 = 48_000.0;
+
+    fn render(hat: &mut HiHat, n: usize, opening: f32, pitch: f32, scraping: f32) -> Vec<f32> {
+        (0..n).map(|_| hat.next_sample(opening, pitch, scraping)).collect()
+    }
+
+    fn hit(n: usize, opening: f32, pitch: f32, scraping: f32) -> Vec<f32> {
+        let mut hat = HiHat::new(SR);
+        hat.trigger(1.0);
+        render(&mut hat, n, opening, pitch, scraping)
+    }
+
+    #[test]
+    fn silent_until_triggered() {
+        let mut hat = HiHat::new(SR);
+        assert!(render(&mut hat, 512, 0.5, 0.0, 0.5).iter().all(|&s| s == 0.0));
+    }
+
+    #[test]
+    fn output_is_bounded_and_finite() {
+        for &(opening, pitch, scraping) in
+            &[(0.0, 0.0, 0.0), (1.0, 0.0, 0.0), (1.0, 12.0, 1.0), (1.0, -12.0, 1.0)]
+        {
+            let out = hit(SR as usize, opening, pitch, scraping);
+            let peak = out.iter().fold(0.0f32, |m, x| m.max(x.abs()));
+            assert!(peak > 0.05, "no signal at {opening}/{pitch}/{scraping}");
+            assert!(out.iter().all(|x| x.is_finite()) && peak <= 1.5, "{peak} at {opening}/{pitch}/{scraping}");
+        }
+    }
+
+    #[test]
+    fn closed_goes_idle_quickly() {
+        let mut hat = HiHat::new(SR);
+        hat.trigger(1.0);
+        render(&mut hat, SR as usize / 4, 0.0, 0.0, 0.0);
+        assert!(!hat.active);
+    }
+
+    #[test]
+    fn opening_lengthens_the_tail() {
+        let tail = |opening: f32| {
+            let out = hit(SR as usize / 2, opening, 0.0, 0.0);
+            out[SR as usize / 10..].iter().map(|s| s * s).sum::<f32>()
+        };
+        assert!(tail(1.0) > 100.0 * tail(0.1));
+    }
+
+    #[test]
+    fn open_plates_bloom_while_closed_ticks_at_once() {
+        // Peak over the first 2 ms relative to the whole hit's peak.
+        let early = |opening: f32| {
+            let out = hit(SR as usize / 10, opening, 0.0, 0.0);
+            let peak = |s: &[f32]| s.iter().fold(0.0f32, |m, x| m.max(x.abs()));
+            peak(&out[..(SR * 0.002) as usize]) / peak(&out)
+        };
+        assert!(early(0.0) > 0.5);
+        assert!(early(1.0) < 0.2);
+    }
+
+    #[test]
+    fn open_wash_is_grainy() {
+        // Kurtosis of the differentiated signal: 3 for smooth Gaussian noise,
+        // higher when the plates crackle (measured ~5, open reference ~4.7).
+        let out = hit(SR as usize / 3, 0.8, 0.0, 0.0);
+        let d: Vec<f32> = out[SR as usize / 30..].windows(2).map(|p| p[1] - p[0]).collect();
+        let m2 = d.iter().map(|v| v * v).sum::<f32>() / d.len() as f32;
+        let m4 = d.iter().map(|v| v.powi(4)).sum::<f32>() / d.len() as f32;
+        assert!(m4 / (m2 * m2) > 4.0, "kurtosis {}", m4 / (m2 * m2));
+    }
+
+    #[test]
+    fn pitch_raises_the_spectrum() {
+        // More zero crossings when the cluster and its filters move up.
+        let crossings = |pitch: f32| {
+            let out = hit(SR as usize / 10, 0.8, pitch, 0.0);
+            out.windows(2).filter(|p| p[0] < 0.0 && p[1] >= 0.0).count()
+        };
+        assert!(crossings(12.0) > crossings(-12.0));
+    }
+
+    #[test]
+    fn scraping_holds_samples() {
+        let repeats = |scraping: f32| {
+            let out = hit(SR as usize / 10, 0.8, 0.0, scraping);
+            out.windows(2).filter(|p| p[0] == p[1]).count()
+        };
+        assert_eq!(repeats(0.0), 0);
+        assert!(repeats(1.0) > SR as usize / 20);
+    }
+}

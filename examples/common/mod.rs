@@ -37,6 +37,26 @@ pub fn render_hits(
         .collect()
 }
 
+/// One bar of 16th notes at 140 BPM (accents on the quarters), then `tail_s`.
+#[allow(dead_code)] // Not every example uses it.
+pub fn render_sixteenths(
+    tail_s: f32,
+    mut trigger: impl FnMut(f32),
+    mut next: impl FnMut() -> f32,
+) -> Vec<f32> {
+    let step_len = (SAMPLE_RATE as f32 * 60.0 / BPM / 4.0) as usize;
+    let total_len = step_len * 15 + (SAMPLE_RATE as f32 * tail_s) as usize;
+    (0..total_len)
+        .map(|i| {
+            if i % step_len == 0 && i / step_len < 16 {
+                let accent = (i / step_len).is_multiple_of(4);
+                trigger(if accent { ACCENT_VELOCITY } else { NORMAL_VELOCITY });
+            }
+            next() * LEVEL
+        })
+        .collect()
+}
+
 /// Writes the file and returns its peak in dBFS.
 pub fn write_wav(path: &Path, samples: &[f32]) -> std::io::Result<f32> {
     fs::write(path, wav_16bit_mono(samples, SAMPLE_RATE))?;
