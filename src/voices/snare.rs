@@ -7,24 +7,16 @@
 //! into a ringing trash can (constant pitch), cuts the wires and saturates. `Slag/Shrapnel` feeds the noise through a drifting
 //! micro-delay with feedback and debris.
 
-use std::f32::consts::{PI, TAU};
+use std::f32::consts::TAU;
 
-use super::{asym_tanh, BandPass, DcBlocker, Noise, Resonator};
+use super::{asym_tanh, BandPass, DcBlocker, Noise, Resonator, Stick};
 
 // ---- Stick excitation ------------------------------------------------------
 
 const EXCITE_ATTACK_S: f32 = 0.0003;
 const EXCITE_TAU_S: f32 = 0.0015;
-/// Stick contact: the force is a half-sine lasting Tc, and the sound follows its
-/// derivative (a click with no DC). Harder hits bounce off sooner, so the
-/// contact shortens with velocity and the click gets brighter on its own.
-const STICK_CONTACT_S: (f32, f32) = (0.0009, 0.0004);
-/// Wood-on-head "tock": a heavily damped resonance struck by the same force.
+/// Wood-on-head "tock" of the shared stick contact.
 const STICK_TOCK_HZ: f32 = 3_000.0;
-const STICK_TOCK_TAU_S: f32 = 0.0025;
-const STICK_TOCK_MIX: f32 = 1.0;
-/// Contact roughness: noise shaped by the force.
-const STICK_GRIT_MIX: f32 = 0.3;
 const STICK_LEVEL: f32 = 0.4;
 /// Snap: the head's mid-range slap right after the hit, longer than the stick.
 const SNAP_HZ: f32 = 1_500.0;
@@ -232,10 +224,7 @@ pub struct Snare {
 
     noise: Noise,
     rng: Noise,
-    stick_pos: f32,
-    stick_step: f32,
-    stick_force: f32,
-    stick_tock: Resonator,
+    stick: Stick,
     snap_filter: BandPass,
     /// Two band-passes in series: -12 dB/octave, so the push stays out of the
     /// scooped mids.
@@ -298,10 +287,7 @@ impl Snare {
             tail_level: 0.0,
             noise: Noise::new(0x736e_6172),
             rng: Noise::new(0x736c_6167),
-            stick_pos: 1.0,
-            stick_step: 0.0,
-            stick_force: 0.0,
-            stick_tock: Resonator::default(),
+            stick: Stick::new(STICK_TOCK_HZ),
             snap_filter: BandPass::default(),
             push_filter: BandPass::default(),
             push_filter2: BandPass::default(),
@@ -333,7 +319,7 @@ impl Snare {
         for (len, &secs) in self.can_lengths.iter_mut().zip(&CAN_DELAYS_S) {
             *len = ((secs * sample_rate) as usize).clamp(1, CAN_LINE_LEN - 1);
         }
-        self.stick_tock.set(STICK_TOCK_HZ, STICK_TOCK_TAU_S, sample_rate);
+        self.stick.set_sample_rate(sample_rate);
         self.snap_filter.set(SNAP_HZ, SNAP_Q, sample_rate);
         self.rattle_filter.set(CAN_RATTLE_HZ, CAN_RATTLE_Q, sample_rate);
         self.wires_filter.set(WIRES_HZ, WIRES_Q, sample_rate);
@@ -362,9 +348,7 @@ impl Snare {
         self.delay.fill(0.0);
         self.damp_state = 0.0;
         self.tail_level = 0.0;
-        self.stick_pos = 1.0;
-        self.stick_force = 0.0;
-        self.stick_tock.reset();
+        self.stick.reset();
         self.snap_filter.reset();
         self.push_filter.reset();
         self.push_filter2.reset();
@@ -381,9 +365,7 @@ impl Snare {
         self.velocity = velocity;
         self.excite_ramp = 0.0;
         self.excite_env = 1.0;
-        let contact_s = STICK_CONTACT_S.0 + (STICK_CONTACT_S.1 - STICK_CONTACT_S.0) * velocity;
-        self.stick_pos = 0.0;
-        self.stick_step = 1.0 / (contact_s * self.sample_rate);
+        self.stick.strike(velocity, self.sample_rate);
         self.push_ramp = 0.0;
         self.push_env = 1.0;
         self.bend_env = 1.0;
@@ -446,15 +428,7 @@ impl Snare {
         self.excite_env *= self.excite_coef;
 
         // ---- Stick contact -----------------------------------------------------
-        let force = if self.stick_pos < 1.0 { (PI * self.stick_pos).sin() } else { 0.0 };
-        self.stick_pos = (self.stick_pos + self.stick_step).min(1.0);
-        // Derivative normalized to a peak of ~1 whatever the contact time.
-        let click = (force - self.stick_force) / (PI * self.stick_step);
-        self.stick_force = force;
-        let tock = self.stick_tock.process(force);
-        let stick = (click + tock * STICK_TOCK_MIX + white * force * STICK_GRIT_MIX)
-            * STICK_LEVEL
-            * self.velocity;
+        let stick = self.stick.process(white) * STICK_LEVEL * self.velocity;
         // Snap rides on the stick ramp so it starts as softly as the excitation.
         let snap = self.snap_filter.process(white)
             * self.excite_ramp
@@ -685,7 +659,7 @@ mod tests {
             let mut snare = Snare::new(SR);
             snare.trigger(velocity);
             let mut n: usize = 0;
-            while snare.stick_pos < 1.0 {
+            while snare.stick.in_contact() {
                 snare.next_layers(0.3, 0.0);
                 n += 1;
             }

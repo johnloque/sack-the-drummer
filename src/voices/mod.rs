@@ -2,28 +2,37 @@
 //!
 //! Every voice is preallocated in `Plugin::initialize()`; rendering never allocates.
 
-use std::f32::consts::TAU;
+use std::f32::consts::{PI, TAU};
 
 use crate::params::SackParams;
 use crate::NUM_VOICES;
 
+pub mod high_tom;
 pub mod hihat;
 pub mod kick;
+pub mod low_tom;
 pub mod snare;
+pub mod tom;
 
+use high_tom::HighTom;
 use hihat::HiHat;
 use kick::Kick;
+use low_tom::LowTom;
 use snare::Snare;
 
 /// Output-bus index of each voice, matching `VOICE_NAMES`.
 pub const KICK: usize = 0;
 pub const SNARE: usize = 1;
 pub const HIHAT: usize = 2;
+pub const HIGH_TOM: usize = 3;
+pub const LOW_TOM: usize = 4;
 
 pub struct Voices {
     pub kick: Kick,
     pub snare: Snare,
     pub hihat: HiHat,
+    pub high_tom: HighTom,
+    pub low_tom: LowTom,
 }
 
 impl Voices {
@@ -32,6 +41,8 @@ impl Voices {
             kick: Kick::new(sample_rate),
             snare: Snare::new(sample_rate),
             hihat: HiHat::new(sample_rate),
+            high_tom: HighTom::new(sample_rate),
+            low_tom: LowTom::new(sample_rate),
         }
     }
 
@@ -39,12 +50,16 @@ impl Voices {
         self.kick.set_sample_rate(sample_rate);
         self.snare.set_sample_rate(sample_rate);
         self.hihat.set_sample_rate(sample_rate);
+        self.high_tom.set_sample_rate(sample_rate);
+        self.low_tom.set_sample_rate(sample_rate);
     }
 
     pub fn reset(&mut self) {
         self.kick.reset();
         self.snare.reset();
         self.hihat.reset();
+        self.high_tom.reset();
+        self.low_tom.reset();
     }
 
     pub fn trigger(&mut self, voice: usize, velocity: f32) {
@@ -52,6 +67,8 @@ impl Voices {
             KICK => self.kick.trigger(velocity),
             SNARE => self.snare.trigger(velocity),
             HIHAT => self.hihat.trigger(velocity),
+            HIGH_TOM => self.high_tom.trigger(velocity),
+            LOW_TOM => self.low_tom.trigger(velocity),
             // Remaining voices land one at a time in Phase 3.
             _ => {}
         }
@@ -88,6 +105,24 @@ impl Voices {
                 p.opening.smoothed.next(),
                 p.pitch.smoothed.next(),
                 p.scraping.smoothed.next(),
+            );
+
+        let p = &params.high_tom;
+        let level = p.level.smoothed.next();
+        frame[HIGH_TOM] = level
+            * self.high_tom.next_sample(
+                p.decay.smoothed.next(),
+                p.tension.smoothed.next(),
+                p.dislocate.smoothed.next(),
+            );
+
+        let p = &params.low_tom;
+        let level = p.level.smoothed.next();
+        frame[LOW_TOM] = level
+            * self.low_tom.next_sample(
+                p.decay.smoothed.next(),
+                p.tension.smoothed.next(),
+                p.sub_mutate.smoothed.next(),
             );
 
         frame
@@ -247,6 +282,83 @@ impl BandPass {
         self.ic2eq = 2.0 * v2 - self.ic2eq;
         // The raw band-pass `v1` peaks at Q; `k = 1/Q` brings it back to unity.
         self.k * v1
+    }
+}
+
+/// Stick contact: the force is a half-sine lasting Tc, and the sound follows its
+/// derivative (a click with no DC). Harder hits bounce off sooner, so the
+/// contact shortens with velocity and the click gets brighter on its own.
+const STICK_CONTACT_S: (f32, f32) = (0.0009, 0.0004);
+/// Wood-on-head "tock": a heavily damped resonance struck by the same force.
+const STICK_TOCK_TAU_S: f32 = 0.0025;
+const STICK_TOCK_MIX: f32 = 1.0;
+/// Contact roughness: noise shaped by the force.
+const STICK_GRIT_MIX: f32 = 0.3;
+
+/// The stick hitting a head, shared by the snare and the toms: click, "tock" and
+/// grit, at a peak of roughly 1 before the drum's own level.
+#[derive(Debug)]
+pub struct Stick {
+    tock_hz: f32,
+    pos: f32,
+    step: f32,
+    force: f32,
+    tock: Resonator,
+}
+
+impl Stick {
+    pub fn new(tock_hz: f32) -> Self {
+        Self { tock_hz, pos: 1.0, step: 0.0, force: 0.0, tock: Resonator::default() }
+    }
+
+    pub fn set_sample_rate(&mut self, sample_rate: f32) {
+        self.tock.set(self.tock_hz, STICK_TOCK_TAU_S, sample_rate);
+    }
+
+    pub fn reset(&mut self) {
+        self.pos = 1.0;
+        self.force = 0.0;
+        self.tock.reset();
+    }
+
+    pub fn strike(&mut self, velocity: f32, sample_rate: f32) {
+        let contact_s = STICK_CONTACT_S.0 + (STICK_CONTACT_S.1 - STICK_CONTACT_S.0) * velocity;
+        self.pos = 0.0;
+        self.step = 1.0 / (contact_s * sample_rate);
+    }
+
+    pub fn in_contact(&self) -> bool {
+        self.pos < 1.0
+    }
+
+    /// `white` is the voice's noise sample, used for the grit.
+    pub fn process(&mut self, white: f32) -> f32 {
+        let force = if self.pos < 1.0 { (PI * self.pos).sin() } else { 0.0 };
+        self.pos = (self.pos + self.step).min(1.0);
+        // Derivative normalized to a peak of ~1 whatever the contact time.
+        let click = (force - self.force) / (PI * self.step);
+        self.force = force;
+        let tock = self.tock.process(force);
+        click + tock * STICK_TOCK_MIX + white * force * STICK_GRIT_MIX
+    }
+}
+
+/// Band-limited square (PolyBLEP): `phase` in [0, 1), `inc` = frequency / sample rate.
+pub fn blep_square(phase: f32, inc: f32) -> f32 {
+    let naive = if phase < 0.5 { 1.0 } else { -1.0 };
+    naive + poly_blep(phase, inc) - poly_blep((phase + 0.5) % 1.0, inc)
+}
+
+/// Polynomial correction around a discontinuity at phase 0.
+pub fn poly_blep(t: f32, dt: f32) -> f32 {
+    if t < dt {
+        let t = t / dt;
+        2.0 * t - t * t - 1.0
+    } else if t > 1.0 - dt {
+        let t = (t - 1.0) / dt;
+        t * t + 2.0 * t + 1.0
+    } else {
+        0.0
     }
 }
 

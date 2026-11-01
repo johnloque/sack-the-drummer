@@ -7,7 +7,7 @@
 
 use std::f32::consts::TAU;
 
-use super::{BandPass, HighPass, Noise};
+use super::{blep_square, BandPass, HighPass, Noise};
 
 // ---- Metallic cluster --------------------------------------------------------
 
@@ -384,25 +384,6 @@ impl HiHat {
             self.hold_step = 1.0 / period.max(1.0);
         }
         self.held
-    }
-}
-
-/// Band-limited square (PolyBLEP): `phase` in [0, 1), `inc` = frequency / sample rate.
-fn blep_square(phase: f32, inc: f32) -> f32 {
-    let naive = if phase < 0.5 { 1.0 } else { -1.0 };
-    naive + poly_blep(phase, inc) - poly_blep((phase + 0.5) % 1.0, inc)
-}
-
-/// Polynomial correction around a discontinuity at phase 0.
-fn poly_blep(t: f32, dt: f32) -> f32 {
-    if t < dt {
-        let t = t / dt;
-        2.0 * t - t * t - 1.0
-    } else if t > 1.0 - dt {
-        let t = (t - 1.0) / dt;
-        t * t + 2.0 * t + 1.0
-    } else {
-        0.0
     }
 }
 
