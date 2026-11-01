@@ -246,8 +246,8 @@ impl Default for SackParams {
         Self {
             kick: KickParams {
                 level: level("Kick"),
-                decay: percent("Kick Decay", 0.4),
-                drive: percent("Kick Drive", 0.3),
+                decay: percent("Kick Decay", 0.2),
+                drive: percent("Kick Drive", 0.0),
                 detonate: percent("Kick Detonate", 0.0),
             },
             snare: SnareParams {

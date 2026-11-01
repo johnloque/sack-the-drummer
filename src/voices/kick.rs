@@ -1,42 +1,62 @@
-//! Kick: acoustic-style bass drum. A pitch-dropped fundamental plus two inharmonic
-//! membrane modes, a soft band-passed beater, a low shell-resonance breath, feedback FM (`Detonate`) and an
-//! asymmetrical tanh waveshaper (`Drive`).
+//! Kick: acoustic-style bass drum. A pitch-dropped fundamental with a two-stage
+//! decay (the damped batter head, then the faint ring of the resonant head), a
+//! second partial near 2x that gives the round "poc" of a hard hit, a felt beater
+//! (a click, then a broad slap on the head), a low shell-resonance breath,
+//! feedback FM (`Detonate`) and an asymmetrical tanh waveshaper (`Drive`). With
+//! both of those at 0 the kick stays clean.
 
 use std::f32::consts::TAU;
 
 use super::{asym_tanh, BandPass, DcBlocker, Noise};
 
-/// Pitch sweep of the fundamental: a few semitones, like a real 22" head.
-const PITCH_START_HZ: f32 = 100.0;
-const PITCH_END_HZ: f32 = 52.0;
-const PITCH_TAU_S: f32 = 0.015;
+/// Pitch sweep of the fundamental: the reference falls from ~58 to ~41 Hz within
+/// 20 ms, then holds (a low 22" kick).
+const PITCH_START_HZ: f32 = 110.0;
+const PITCH_END_HZ: f32 = 41.0;
+const PITCH_TAU_S: f32 = 0.012;
 
-/// Circular membrane modes (Bessel zeros) above the fundamental:
-/// (frequency ratio, amplitude, decay time relative to the fundamental).
-const MODES: [(f32, f32, f32); 2] = [(1.59, 0.35, 0.25), (2.14, 0.20, 0.15)];
+/// Partials above the fundamental, following its pitch drop:
+/// (frequency ratio, amplitude, decay time relative to the fundamental's).
+/// The reference has one near 2x, only ~2 dB under the fundamental on the hit,
+/// ~10 dB under it after 20 ms.
+const MODES: [(f32, f32, f32); 1] = [(2.1, 0.8, 0.8)];
 
-/// Amplitude decay time constant range mapped by `Decay` (punk thud -> rave 808).
-const DECAY_MIN_S: f32 = 0.040;
+/// The beater pushes the head in over a few ms before it swings back.
+const BODY_ATTACK_S: f32 = 0.003;
+
+/// Decay time constant of the damped head, mapped by `Decay` (pillow-damped rock
+/// kick -> rave 808).
+const DECAY_MIN_S: f32 = 0.020;
 const DECAY_MAX_S: f32 = 1.5;
+/// The resonant head keeps ringing faintly after the damped hit.
+const RING_LEVEL: f32 = 0.15;
+const RING_DECAY_RATIO: f32 = 3.0;
 
-/// Beater: band-passed noise with a short attack ramp instead of a hard edge.
-const BEATER_HZ: f32 = 2_500.0;
+/// Beater click: band-passed noise with a short attack ramp instead of a hard edge.
+const BEATER_HZ: f32 = 3_000.0;
 const BEATER_Q: f32 = 0.7;
-const BEATER_ATTACK_S: f32 = 0.001;
-const BEATER_TAU_S: f32 = 0.004;
-const BEATER_LEVEL: f32 = 0.12;
+const BEATER_ATTACK_S: f32 = 0.0002;
+const BEATER_TAU_S: f32 = 0.0008;
+const BEATER_LEVEL: f32 = 0.7;
+/// Then the felt slapping the head: broad noise from 1 to 8 kHz, down 20 dB
+/// after ~30 ms (the reference's 2.5-16 kHz bands sit ~40 dB under the low end).
+const SLAP_HZ: f32 = 3_000.0;
+const SLAP_Q: f32 = 0.35;
+const SLAP_TAU_S: f32 = 0.012;
+const SLAP_LEVEL: f32 = 0.22;
 
-/// Shell breath: resonant low band-passed noise (air in the shell / resonant head).
+/// Shell breath: resonant low band-passed noise (air in the shell / resonant head),
+/// filling the 150-400 Hz band (~-17 dB under the low end, as on the reference).
 /// Its decay follows `Decay` but stays short so long 808 settings do not hiss.
-const SHELL_HZ: f32 = 95.0;
-const SHELL_Q: f32 = 1.5;
+/// Two band-passes in series, so its skirts stay out of the 400 Hz-2.5 kHz band.
+const SHELL_HZ: f32 = 160.0;
+const SHELL_Q: f32 = 2.5;
 const SHELL_ATTACK_S: f32 = 0.003;
 const SHELL_DECAY_RATIO: f32 = 0.5;
 const SHELL_TAU_MIN_S: f32 = 0.040;
 const SHELL_TAU_MAX_S: f32 = 0.150;
-/// Compensates the narrow band-pass (~-29 dB of white noise power) so the breath sits
-/// around -24 dB under the whole kick over its first 150 ms (measured at default Decay).
-const SHELL_LEVEL: f32 = 1.5;
+/// Compensates the narrow band-passes' loss of white noise power.
+const SHELL_LEVEL: f32 = 2.5;
 
 /// Feedback FM index at full `Detonate`. Above ~1.5 the oscillator turns chaotic.
 const DETONATE_MAX_INDEX: f32 = 2.5;
@@ -55,7 +75,9 @@ pub struct Kick {
     pitch_coef: f32,
     beater_coef: f32,
     beater_attack_step: f32,
+    slap_coef: f32,
     shell_attack_step: f32,
+    body_attack_step: f32,
 
     active: bool,
     velocity: f32,
@@ -64,15 +86,19 @@ pub struct Kick {
     mode_phases: [f32; MODES.len()],
     mode_envs: [f32; MODES.len()],
     pitch_env: f32,
+    body_ramp: f32,
     amp_env: f32,
+    ring_env: f32,
     beater_ramp: f32,
     beater_env: f32,
+    slap_env: f32,
     shell_ramp: f32,
     shell_env: f32,
 
     noise: Noise,
     beater_filter: BandPass,
-    shell_filter: BandPass,
+    slap_filter: BandPass,
+    shell_filter: [BandPass; 2],
     dc: DcBlocker,
 }
 
@@ -83,7 +109,9 @@ impl Kick {
             pitch_coef: 0.0,
             beater_coef: 0.0,
             beater_attack_step: 0.0,
+            slap_coef: 0.0,
             shell_attack_step: 0.0,
+            body_attack_step: 0.0,
             active: false,
             velocity: 0.0,
             phase: 0.0,
@@ -91,14 +119,18 @@ impl Kick {
             mode_phases: [0.0; MODES.len()],
             mode_envs: [0.0; MODES.len()],
             pitch_env: 0.0,
+            body_ramp: 0.0,
             amp_env: 0.0,
+            ring_env: 0.0,
             beater_ramp: 0.0,
             beater_env: 0.0,
+            slap_env: 0.0,
             shell_ramp: 0.0,
             shell_env: 0.0,
             noise: Noise::new(0x6b69_636b),
             beater_filter: BandPass::default(),
-            shell_filter: BandPass::default(),
+            slap_filter: BandPass::default(),
+            shell_filter: Default::default(),
             dc: DcBlocker::default(),
         };
         kick.set_sample_rate(sample_rate);
@@ -111,18 +143,26 @@ impl Kick {
         self.beater_coef = decay_coef(BEATER_TAU_S, sample_rate);
         self.beater_attack_step = 1.0 / (BEATER_ATTACK_S * sample_rate);
         self.beater_filter.set(BEATER_HZ, BEATER_Q, sample_rate);
+        self.slap_coef = decay_coef(SLAP_TAU_S, sample_rate);
+        self.slap_filter.set(SLAP_HZ, SLAP_Q, sample_rate);
         self.shell_attack_step = 1.0 / (SHELL_ATTACK_S * sample_rate);
-        self.shell_filter.set(SHELL_HZ, SHELL_Q, sample_rate);
+        self.body_attack_step = 1.0 / (BODY_ATTACK_S * sample_rate);
+        for bp in self.shell_filter.iter_mut() {
+            bp.set(SHELL_HZ, SHELL_Q, sample_rate);
+        }
         self.dc.set_sample_rate(sample_rate);
     }
 
     pub fn reset(&mut self) {
         self.active = false;
         self.amp_env = 0.0;
+        self.ring_env = 0.0;
         self.beater_env = 0.0;
+        self.slap_env = 0.0;
         self.shell_env = 0.0;
         self.beater_filter.reset();
-        self.shell_filter.reset();
+        self.slap_filter.reset();
+        self.shell_filter.iter_mut().for_each(BandPass::reset);
         self.dc.reset();
     }
 
@@ -135,13 +175,17 @@ impl Kick {
         self.mode_phases = [0.0; MODES.len()];
         self.mode_envs = [1.0; MODES.len()];
         self.pitch_env = 1.0;
+        self.body_ramp = 0.0;
         self.amp_env = 1.0;
+        self.ring_env = 1.0;
         self.beater_ramp = 0.0;
         self.beater_env = 1.0;
+        self.slap_env = 1.0;
         self.shell_ramp = 0.0;
         self.shell_env = 1.0;
         self.beater_filter.reset();
-        self.shell_filter.reset();
+        self.slap_filter.reset();
+        self.shell_filter.iter_mut().for_each(BandPass::reset);
     }
 
     /// Renders one sample. `decay`, `drive` and `detonate` are normalized 0..1.
@@ -155,7 +199,7 @@ impl Kick {
         self.pitch_env *= self.pitch_coef;
         let phase_inc = TAU * freq / self.sample_rate;
 
-        // Exponential mapping so the knob feels even from 40 ms to 1.5 s.
+        // Exponential mapping so the knob feels even from 20 ms to 1.5 s.
         let decay_s = DECAY_MIN_S * (DECAY_MAX_S / DECAY_MIN_S).powf(decay);
 
         // Fundamental with feedback FM: the previous output modulates the phase.
@@ -163,12 +207,18 @@ impl Kick {
         let osc = (self.phase + beta * self.prev_osc).sin();
         self.prev_osc = osc;
         self.phase = (self.phase + phase_inc) % TAU;
-        let mut body = osc * self.amp_env;
+        // Damped head, then the faint ring of the resonant head.
+        let ring_s = (decay_s * RING_DECAY_RATIO).min(DECAY_MAX_S);
+        self.body_ramp = (self.body_ramp + self.body_attack_step).min(1.0);
+        let ramp = self.body_ramp * self.body_ramp * (3.0 - 2.0 * self.body_ramp);
+        let mut body =
+            osc * ramp * ((1.0 - RING_LEVEL) * self.amp_env + RING_LEVEL * self.ring_env);
         self.amp_env *= decay_coef(decay_s, self.sample_rate);
+        self.ring_env *= decay_coef(ring_s, self.sample_rate);
 
-        // Higher membrane modes follow the same pitch drop but die out faster.
+        // Higher partials follow the same pitch drop but die out faster.
         for (k, &(ratio, amp, decay_ratio)) in MODES.iter().enumerate() {
-            body += self.mode_phases[k].sin() * amp * self.mode_envs[k];
+            body += self.mode_phases[k].sin() * amp * ramp * self.mode_envs[k];
             self.mode_phases[k] = (self.mode_phases[k] + phase_inc * ratio) % TAU;
             self.mode_envs[k] *= decay_coef(decay_s * decay_ratio, self.sample_rate);
         }
@@ -177,7 +227,8 @@ impl Kick {
 
         // Shell breath: same ramp-then-decay shape, slower and much lower.
         self.shell_ramp = (self.shell_ramp + self.shell_attack_step).min(1.0);
-        body += self.shell_filter.process(white) * self.shell_ramp * self.shell_env * SHELL_LEVEL;
+        let breath = self.shell_filter.iter_mut().fold(white, |x, bp| bp.process(x));
+        body += breath * self.shell_ramp * self.shell_env * SHELL_LEVEL;
         let shell_tau = (decay_s * SHELL_DECAY_RATIO).clamp(SHELL_TAU_MIN_S, SHELL_TAU_MAX_S);
         self.shell_env *= decay_coef(shell_tau, self.sample_rate);
 
@@ -190,10 +241,12 @@ impl Kick {
             * BEATER_LEVEL
             * self.velocity;
         self.beater_env *= self.beater_coef;
+        let slap = self.slap_filter.process(white) * self.slap_env * SLAP_LEVEL * self.velocity;
+        self.slap_env *= self.slap_coef;
 
-        let out = self.dc.process(drive_shaper((body + beater) * self.velocity, drive));
+        let out = self.dc.process(drive_shaper((body + beater + slap) * self.velocity, drive));
 
-        if self.amp_env < SILENCE && self.beater_env < SILENCE {
+        if self.ring_env < SILENCE && self.slap_env < SILENCE {
             self.active = false;
         }
         out
@@ -280,7 +333,7 @@ mod tests {
         let mut kick = Kick::new(SR);
         kick.trigger(1.0);
         kick.next_sample(0.4, 0.0, 0.0);
-        assert!(kick.beater_ramp < 0.05);
+        assert!(kick.beater_ramp < 0.2);
         render(&mut kick, (SR * BEATER_ATTACK_S) as usize, 0.4, 0.0, 0.0);
         assert_eq!(kick.beater_ramp, 1.0);
     }

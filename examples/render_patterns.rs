@@ -1,0 +1,317 @@
+//! Offline listening test for the whole kit: basic rock patterns played through the
+//! plugin's own voice engine, before the GUI and the global FX exist.
+//!
+//! `cargo run --release --example render_patterns` writes mono 48 kHz 16-bit WAV
+//! files of the Master mix (all voices at their default -6 dB Level, then 6 dB of
+//! headroom) to `target/renders/patterns/`.
+//!
+//! Each row is one voice over a 16-step bar: `X` an accent (velocity 1.0), `x` a
+//! normal hit (0.7), `.` a rest; spaces only group the beats. A row can also set
+//! some of its voice's 3 knobs on each of its hits, so one hi-hat can play closed
+//! and open (the next closed hit chokes the open one, as on a real hat).
+
+#[allow(dead_code)] // Only the WAV helpers are used here.
+mod common;
+
+use nih_plug::prelude::FloatParam;
+use sack_the_drummer::params::SackParams;
+use sack_the_drummer::voices::{
+    Voices, CRASH, HIGH_TOM, HIHAT, KICK, LOW_TOM, RIDE, SNARE, TAMBOURINE,
+};
+use sack_the_drummer::NUM_VOICES;
+
+const SR: f32 = common::SAMPLE_RATE as f32;
+const ACCENT_VELOCITY: f32 = 1.0;
+const NORMAL_VELOCITY: f32 = 0.7;
+const TAIL_S: f32 = 2.0;
+/// The Master sum of 8 voices goes past 0 dBFS (the plugin's float output does not
+/// care, a 16-bit file does): fixed headroom, so the balance stays the plugin's.
+const HEADROOM: f32 = 0.5;
+
+struct Row {
+    voice: usize,
+    steps: &'static str,
+    /// (knob 0..3 in the voice's order, value) set on each hit of the row.
+    knobs: &'static [(usize, f32)],
+}
+
+const fn row(voice: usize, steps: &'static str) -> Row {
+    Row {
+        voice,
+        steps,
+        knobs: &[],
+    }
+}
+
+const fn row_with(voice: usize, steps: &'static str, knobs: &'static [(usize, f32)]) -> Row {
+    Row {
+        voice,
+        steps,
+        knobs,
+    }
+}
+
+type Bar = &'static [Row];
+
+struct Groove {
+    name: &'static str,
+    bpm: f32,
+    bars: &'static [Bar],
+}
+
+// Hi-hat knobs: 0 Opening, 1 Pitch, 2 Scraping.
+const CLOSED: &[(usize, f32)] = &[(0, 0.1)];
+const OPEN: &[(usize, f32)] = &[(0, 0.75)];
+
+// ---- 01: straight 8th-note rock beat, tom fill into a crash -----------------------
+
+const ROCK_BAR: Bar = &[
+    row(HIHAT, "x.x. x.x. x.x. x.x."),
+    row(SNARE, ".... X... .... X..."),
+    row(KICK, "X... .... X.x. ...."),
+];
+const ROCK_CRASH_BAR: Bar = &[
+    row(CRASH, "X... .... .... ...."),
+    row(HIHAT, "..x. x.x. x.x. x.x."),
+    row(SNARE, ".... X... .... X..."),
+    row(KICK, "X... .... X.x. ...."),
+];
+const ROCK_FILL_BAR: Bar = &[
+    row(HIHAT, "x.x. x.x. .... ...."),
+    row(SNARE, ".... X... xxxx ...."),
+    row(HIGH_TOM, ".... .... .... xx.."),
+    row(LOW_TOM, ".... .... .... ..xx"),
+    row(KICK, "X... .... X... ...."),
+];
+const ROCK_END_BAR: Bar = &[
+    row(CRASH, "X... .... .... ...."),
+    row(KICK, "X... .... .... ...."),
+];
+
+// ---- 02: four on the floor, open hats on the off-beats, tambourine 16ths ----------
+
+const DISCO_BAR: Bar = &[
+    row_with(HIHAT, "x... x... x... x...", CLOSED),
+    row_with(HIHAT, "..x. ..x. ..x. ..x.", OPEN),
+    row(TAMBOURINE, "Xxxx Xxxx Xxxx Xxxx"),
+    row(SNARE, ".... X... .... X..."),
+    row(KICK, "X... X... X... X..."),
+];
+const DISCO_CRASH_BAR: Bar = &[
+    row(CRASH, "X... .... .... ...."),
+    row_with(HIHAT, ".... x... x... x...", CLOSED),
+    row_with(HIHAT, "..x. ..x. ..x. ..x.", OPEN),
+    row(TAMBOURINE, "Xxxx Xxxx Xxxx Xxxx"),
+    row(SNARE, ".... X... .... X..."),
+    row(KICK, "X... X... X... X..."),
+];
+
+// ---- 03: ride groove with a syncopated kick, tambourine on the backbeat -----------
+
+const RIDE_BAR: Bar = &[
+    row(RIDE, "X.x. X.x. X.x. X.x."),
+    row_with(TAMBOURINE, ".... X... .... X...", &[(1, 1.0)]),
+    row(SNARE, ".... X... .... X..."),
+    row(KICK, "X... ..x. X... ...x"),
+];
+
+// ---- 04: punk skank beat (kick and snare alternating 8ths), crash on the quarters -
+
+const PUNK_BAR: Bar = &[
+    row(CRASH, "X... x... x... x..."),
+    row(SNARE, "..X. ..X. ..X. ..X."),
+    row(KICK, "X... X... X... X..."),
+];
+const PUNK_FILL_BAR: Bar = &[
+    row(SNARE, "X.X. X.X. XxXx XxXx"),
+    row(KICK, "X... X... X... X..."),
+];
+
+// ---- 05: industrial half-time, heavy knobs ------------------------------------------
+
+const INDUSTRIAL_BAR: Bar = &[
+    row_with(HIHAT, "XxxX xxXx xXxx Xxxx", &[(0, 0.05), (2, 0.6)]),
+    row_with(TAMBOURINE, "..x. ..x. ..x. ..x.", &[(1, 0.8), (2, 0.7)]),
+    row_with(SNARE, ".... .... X... ....", &[(1, 0.6), (2, 0.5)]),
+    row_with(LOW_TOM, ".... .... .... ..X.", &[(2, 0.8)]),
+    row_with(KICK, "X..x .... ..X. ....", &[(1, 0.6), (2, 0.5)]),
+];
+const INDUSTRIAL_CRASH_BAR: Bar = &[
+    row_with(CRASH, "X... .... .... ....", &[(1, 0.6), (2, 0.5)]),
+    row_with(HIHAT, "..xX xxXx xXxx Xxxx", &[(0, 0.05), (2, 0.6)]),
+    row_with(TAMBOURINE, "..x. ..x. ..x. ..x.", &[(1, 0.8), (2, 0.7)]),
+    row_with(SNARE, ".... .... X... ....", &[(1, 0.6), (2, 0.5)]),
+    row_with(HIGH_TOM, ".... .... .... XX..", &[(2, 0.6)]),
+    row_with(LOW_TOM, ".... .... .... ..XX", &[(2, 0.8)]),
+    row_with(KICK, "X..x .... ..X. ....", &[(1, 0.6), (2, 0.5)]),
+];
+
+const GROOVES: &[Groove] = &[
+    Groove {
+        name: "01_rock_beat",
+        bpm: 120.0,
+        bars: &[
+            ROCK_CRASH_BAR,
+            ROCK_BAR,
+            ROCK_BAR,
+            ROCK_FILL_BAR,
+            ROCK_END_BAR,
+        ],
+    },
+    Groove {
+        name: "02_four_on_the_floor",
+        bpm: 128.0,
+        bars: &[DISCO_CRASH_BAR, DISCO_BAR, DISCO_BAR, DISCO_BAR],
+    },
+    Groove {
+        name: "03_ride_groove",
+        bpm: 110.0,
+        bars: &[RIDE_BAR, RIDE_BAR, RIDE_BAR, ROCK_FILL_BAR, ROCK_END_BAR],
+    },
+    Groove {
+        name: "04_punk_skank",
+        bpm: 180.0,
+        bars: &[
+            PUNK_BAR,
+            PUNK_BAR,
+            PUNK_BAR,
+            PUNK_FILL_BAR,
+            PUNK_BAR,
+            PUNK_BAR,
+            PUNK_BAR,
+            ROCK_END_BAR,
+        ],
+    },
+    Groove {
+        name: "05_industrial_half_time",
+        bpm: 140.0,
+        bars: &[
+            INDUSTRIAL_CRASH_BAR,
+            INDUSTRIAL_BAR,
+            INDUSTRIAL_BAR,
+            INDUSTRIAL_CRASH_BAR,
+        ],
+    },
+];
+
+/// The voice's Level and its 3 knobs, in the parameter order.
+fn controls(p: &SackParams, voice: usize) -> [&FloatParam; 4] {
+    match voice {
+        KICK => [
+            &p.kick.level,
+            &p.kick.decay,
+            &p.kick.drive,
+            &p.kick.detonate,
+        ],
+        SNARE => [
+            &p.snare.level,
+            &p.snare.decay,
+            &p.snare.garageness,
+            &p.snare.slag,
+        ],
+        HIHAT => [
+            &p.hihat.level,
+            &p.hihat.opening,
+            &p.hihat.pitch,
+            &p.hihat.scraping,
+        ],
+        HIGH_TOM => [
+            &p.high_tom.level,
+            &p.high_tom.decay,
+            &p.high_tom.tension,
+            &p.high_tom.dislocate,
+        ],
+        LOW_TOM => [
+            &p.low_tom.level,
+            &p.low_tom.decay,
+            &p.low_tom.tension,
+            &p.low_tom.sub_mutate,
+        ],
+        CRASH => [
+            &p.crash.level,
+            &p.crash.decay,
+            &p.crash.abrasiveness,
+            &p.crash.grit_buffer,
+        ],
+        RIDE => [&p.ride.level, &p.ride.decay, &p.ride.dirt, &p.ride.chop],
+        TAMBOURINE => [
+            &p.tambourine.level,
+            &p.tambourine.decay,
+            &p.tambourine.jangle,
+            &p.tambourine.rattle_rust,
+        ],
+        _ => unreachable!("no voice {voice}"),
+    }
+}
+
+/// Velocity of each step: `None` for a rest.
+fn parse(steps: &str) -> [Option<f32>; 16] {
+    let mut out = [None; 16];
+    let mut chars = steps.chars().filter(|c| !c.is_whitespace());
+    for slot in out.iter_mut() {
+        *slot = match chars.next() {
+            Some('X') => Some(ACCENT_VELOCITY),
+            Some('x') => Some(NORMAL_VELOCITY),
+            Some('.') => None,
+            other => panic!("bad step {other:?} in {steps:?}"),
+        };
+    }
+    assert!(chars.next().is_none(), "more than 16 steps in {steps:?}");
+    out
+}
+
+fn render(groove: &Groove) -> Vec<f32> {
+    let params = SackParams::default();
+    // Outside a host nothing initializes the smoothers: start them on the defaults.
+    for voice in 0..NUM_VOICES {
+        for param in controls(&params, voice) {
+            param.smoothed.reset(param.value());
+        }
+    }
+    let mut voices = Voices::new(SR);
+    let step_s = 60.0 / groove.bpm as f64 / 4.0;
+    let mut samples = Vec::new();
+    let next_frame = |voices: &mut Voices, samples: &mut Vec<f32>| {
+        samples.push(voices.next_frame(&params).iter().sum::<f32>() * HEADROOM);
+    };
+
+    for (b, bar) in groove.bars.iter().enumerate() {
+        let rows: Vec<_> = bar.iter().map(|r| (r, parse(r.steps))).collect();
+        for step in 0..16 {
+            for (row, hits) in &rows {
+                if let Some(velocity) = hits[step] {
+                    let knobs = controls(&params, row.voice);
+                    for &(knob, value) in row.knobs {
+                        knobs[knob + 1].smoothed.reset(value);
+                    }
+                    voices.trigger(row.voice, velocity);
+                }
+            }
+            // Step boundaries from the start, so the tempo never drifts.
+            let end = ((b * 16 + step + 1) as f64 * step_s * SR as f64).round() as usize;
+            while samples.len() < end {
+                next_frame(&mut voices, &mut samples);
+            }
+        }
+    }
+    for _ in 0..(TAIL_S * SR) as usize {
+        next_frame(&mut voices, &mut samples);
+    }
+    samples
+}
+
+fn main() -> std::io::Result<()> {
+    let dir = common::out_dir("patterns")?;
+    for groove in GROOVES {
+        let samples = render(groove);
+        let peak = common::write_wav(&dir.join(format!("{}.wav", groove.name)), &samples)?;
+        println!(
+            "{:<26} {:>3} BPM  {} bars  peak {peak:+.1} dBFS",
+            groove.name,
+            groove.bpm,
+            groove.bars.len()
+        );
+    }
+    println!("\nWrote {} files to {}", GROOVES.len(), dir.display());
+    Ok(())
+}
