@@ -15,6 +15,7 @@ pub mod kick;
 pub mod low_tom;
 pub mod ride;
 pub mod snare;
+pub mod tambourine;
 pub mod tom;
 
 use crash::Crash;
@@ -24,6 +25,7 @@ use kick::Kick;
 use low_tom::LowTom;
 use ride::Ride;
 use snare::Snare;
+use tambourine::Tambourine;
 
 /// Output-bus index of each voice, matching `VOICE_NAMES`.
 pub const KICK: usize = 0;
@@ -33,6 +35,7 @@ pub const HIGH_TOM: usize = 3;
 pub const LOW_TOM: usize = 4;
 pub const CRASH: usize = 5;
 pub const RIDE: usize = 6;
+pub const TAMBOURINE: usize = 7;
 
 pub struct Voices {
     pub kick: Kick,
@@ -42,6 +45,7 @@ pub struct Voices {
     pub low_tom: LowTom,
     pub crash: Crash,
     pub ride: Ride,
+    pub tambourine: Tambourine,
 }
 
 impl Voices {
@@ -54,6 +58,7 @@ impl Voices {
             low_tom: LowTom::new(sample_rate),
             crash: Crash::new(sample_rate),
             ride: Ride::new(sample_rate),
+            tambourine: Tambourine::new(sample_rate),
         }
     }
 
@@ -65,6 +70,7 @@ impl Voices {
         self.low_tom.set_sample_rate(sample_rate);
         self.crash.set_sample_rate(sample_rate);
         self.ride.set_sample_rate(sample_rate);
+        self.tambourine.set_sample_rate(sample_rate);
     }
 
     pub fn reset(&mut self) {
@@ -75,6 +81,7 @@ impl Voices {
         self.low_tom.reset();
         self.crash.reset();
         self.ride.reset();
+        self.tambourine.reset();
     }
 
     pub fn trigger(&mut self, voice: usize, velocity: f32) {
@@ -86,6 +93,7 @@ impl Voices {
             LOW_TOM => self.low_tom.trigger(velocity),
             CRASH => self.crash.trigger(velocity),
             RIDE => self.ride.trigger(velocity),
+            TAMBOURINE => self.tambourine.trigger(velocity),
             // Remaining voices land one at a time in Phase 3.
             _ => {}
         }
@@ -158,6 +166,15 @@ impl Voices {
                 p.decay.smoothed.next(),
                 p.dirt.smoothed.next(),
                 p.chop.smoothed.next(),
+            );
+
+        let p = &params.tambourine;
+        let level = p.level.smoothed.next();
+        frame[TAMBOURINE] = level
+            * self.tambourine.next_sample(
+                p.decay.smoothed.next(),
+                p.jangle.smoothed.next(),
+                p.rattle_rust.smoothed.next(),
             );
 
         frame
