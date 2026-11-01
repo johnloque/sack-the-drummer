@@ -37,6 +37,17 @@ pub fn render_hits(
         .collect()
 }
 
+/// One accented hit, then `length_s` of ring-out.
+#[allow(dead_code)] // Not every example uses it.
+pub fn render_single(
+    length_s: f32,
+    mut trigger: impl FnMut(f32),
+    mut next: impl FnMut() -> f32,
+) -> Vec<f32> {
+    trigger(ACCENT_VELOCITY);
+    (0..(SAMPLE_RATE as f32 * length_s) as usize).map(|_| next() * LEVEL).collect()
+}
+
 /// One bar of 16th notes at 140 BPM (accents on the quarters), then `tail_s`.
 #[allow(dead_code)] // Not every example uses it.
 pub fn render_sixteenths(

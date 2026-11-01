@@ -1,0 +1,495 @@
+//! Ride: an inharmonic FM bell (one carrier/modulator pair per partial measured
+//! on the reference ride, raised a little), a wash from the chaotic FM cluster
+//! and noise through metallic formants, loud enough to fill between the
+//! partials so they do not chime, and
+//! the stick on metal: a click and a dense ~20 ms splash of the same metal
+//! across the whole spectrum. `Dirt` raises the FM index and makes the modulators drift chaotically;
+//! `Chop/Gating` chops the tail with an audio-rate square gate.
+
+use std::f32::consts::TAU;
+
+use super::cymbal::FmCluster;
+use super::{BandPass, Noise, Stick};
+
+// ---- Bell ----------------------------------------------------------------------------
+
+/// (carrier Hz, amplitude, decay time relative to `Decay`, modulator ratio).
+/// The bell and the 1-2.8 kHz partials ring on; the top ones die fast.
+const PARTIALS: [(f32, f32, f32, f32); 9] = [
+    (375.0, 0.5, 0.5, 1.414),
+    (1_031.0, 0.2, 0.8, 1.618),
+    (1_383.0, 0.28, 0.8, 1.732),
+    (1_922.0, 0.32, 0.8, 1.303),
+    (2_490.0, 0.6, 0.8, 1.531),
+    (2_777.0, 0.9, 0.8, 1.414),
+    (3_510.0, 0.6, 0.35, 1.618),
+    (4_245.0, 1.0, 0.12, 1.247),
+    (5_953.0, 1.0, 0.08, 1.371),
+];
+/// Every partial is this much higher than on the reference: a finer, brighter ride.
+const PITCH_SCALE: f32 = 1.2;
+/// FM index on the hit, fading fast: a little brightness on the ping (more
+/// sweeps the sidebands into a synthetic "bwong").
+const STRIKE_INDEX: f32 = 0.4;
+const STRIKE_INDEX_TAU_S: f32 = 0.020;
+/// `Dirt`: index added at full knob (squared, so the default stays clean) and
+/// relative drift of the modulators (chaotic, unstable overtones).
+const DIRT_INDEX: f32 = 4.0;
+const DIRT_DRIFT: f32 = 0.05;
+const DIRT_DRIFT_HZ: f32 = 30.0;
+const BELL_LEVEL: f32 = 0.25;
+
+// ---- Wash ----------------------------------------------------------------------------
+
+const CLUSTER_HZ: [f32; 6] = [419.0, 613.0, 887.0, 1_163.0, 1_511.0, 1_973.0];
+const CLUSTER_INDEX: f32 = 2.5;
+const CLUSTER_DRIFT_HZ: f32 = 8.0;
+const CLUSTER_DRIFT: f32 = 0.02;
+const NOISE_MIX: f32 = 0.8;
+/// (Hz, Q, gain)
+const WASH_FORMANTS: [(f32, f32, f32); 2] = [(2_500.0, 3.0, 1.0), (3_500.0, 3.0, 0.8)];
+/// Two one-poles keep the formants' skirts from leaving a hiss in the tail.
+const WASH_LP_HZ: f32 = 4_000.0;
+const WASH_DECAY_RATIO: f32 = 0.8;
+/// High enough to fill between the partials: the reference ride chimes more
+/// than ours (19.6 vs ~12 dB of lines over the 1-6 kHz floor).
+const WASH_LEVEL: f32 = 0.9;
+/// Sizzle: the top of the wash is loud on the hit and gone in ~200 ms.
+const SIZZLE_FORMANTS: [(f32, f32, f32); 3] = [
+    (5_000.0, 2.5, 0.6),
+    (6_500.0, 2.0, 1.0),
+    (9_500.0, 1.5, 0.8),
+];
+const SIZZLE_TAU_S: f32 = 0.080;
+const SIZZLE_LEVEL: f32 = 0.4;
+
+// ---- Stick on metal ------------------------------------------------------------------
+
+const STICK_TOCK_HZ: f32 = 6_000.0;
+const STICK_LEVEL: f32 = 0.3;
+/// Splash: on the reference, the first ~30 ms are dense from 300 Hz to 12 kHz.
+/// The metal source through broad formants, swelling in 0.5 ms and gone in ~50.
+const SPLASH_FORMANTS: [(f32, f32, f32); 4] = [
+    (800.0, 1.0, 0.6),
+    (2_000.0, 1.2, 0.8),
+    (4_500.0, 1.2, 1.0),
+    (9_000.0, 1.0, 0.8),
+];
+const SPLASH_TAU_S: f32 = 0.020;
+const SPLASH_LEVEL: f32 = 0.3;
+
+// ---- Envelopes -----------------------------------------------------------------------
+
+/// Main decay time constant mapped by `Decay` (reference tail: ~14 dB/s).
+const DECAY_S: (f32, f32) = (0.2, 3.0);
+/// A hit ramps every envelope from where it was up to full over this time, so
+/// fast ride patterns do not click.
+const ATTACK_S: f32 = 0.001;
+
+// ---- Chop/Gating ---------------------------------------------------------------------
+
+/// Gate rate mapped by the knob, and how fast the gate reaches full depth.
+const CHOP_RATE_HZ: (f32, f32) = (8.0, 60.0);
+const CHOP_DEPTH_RISE: f32 = 4.0;
+/// Edges smoothed to this time constant: mechanical, but no clicks.
+const CHOP_EDGE_S: f32 = 0.0005;
+/// The ping is left alone, then the gate fades in.
+const CHOP_HOLD_S: f32 = 0.030;
+const CHOP_FADE_IN_S: f32 = 0.005;
+
+const OUTPUT_GAIN: f32 = 0.44;
+const CONTROL_PERIOD: u32 = 16;
+const SILENCE: f32 = 1e-4;
+
+const N: usize = PARTIALS.len();
+
+#[derive(Debug)]
+pub struct Ride {
+    sample_rate: f32,
+    attack_step: f32,
+    strike_coef: f32,
+    splash_coef: f32,
+    sizzle_coef: f32,
+    wash_lp_a: f32,
+    chop_edge_coef: f32,
+    chop_hold: u32,
+    chop_fade_step: f32,
+
+    control_counter: u32,
+    partial_coefs: [f32; N],
+    wash_coef: f32,
+    chop_inc: f32,
+
+    active: bool,
+    velocity: f32,
+    ramp: f32,
+    /// Level of each envelope when the hit came in, ramped up to 1 over `ATTACK_S`.
+    partial_starts: [f32; N],
+    partial_envs: [f32; N],
+    wash_start: f32,
+    wash_env: f32,
+    strike_env: f32,
+    splash_env: f32,
+    sizzle_env: f32,
+    wash_lp: [f32; 2],
+    carrier_phases: [f32; N],
+    modulator_phases: [f32; N],
+    drifts: [[f32; 2]; N],
+    drift_a: f32,
+    drift_norm: f32,
+
+    since_hit: u32,
+    chop_phase: f32,
+    chop_mix: f32,
+    gate: f32,
+
+    cluster: FmCluster,
+    noise: Noise,
+    drift_noise: Noise,
+    stick: Stick,
+    wash: [BandPass; WASH_FORMANTS.len()],
+    sizzle: [BandPass; SIZZLE_FORMANTS.len()],
+    splash: [BandPass; SPLASH_FORMANTS.len()],
+}
+
+impl Ride {
+    pub fn new(sample_rate: f32) -> Self {
+        let mut ride = Self {
+            sample_rate,
+            attack_step: 0.0,
+            strike_coef: 0.0,
+            splash_coef: 0.0,
+            sizzle_coef: 0.0,
+            wash_lp_a: 0.0,
+            chop_edge_coef: 0.0,
+            chop_hold: 0,
+            chop_fade_step: 0.0,
+            control_counter: 0,
+            partial_coefs: [0.0; N],
+            wash_coef: 0.0,
+            chop_inc: 0.0,
+            active: false,
+            velocity: 0.0,
+            ramp: 1.0,
+            partial_starts: [0.0; N],
+            partial_envs: [0.0; N],
+            wash_start: 0.0,
+            wash_env: 0.0,
+            strike_env: 0.0,
+            splash_env: 0.0,
+            sizzle_env: 0.0,
+            wash_lp: [0.0; 2],
+            carrier_phases: [0.0; N],
+            modulator_phases: [0.0; N],
+            drifts: [[0.0; 2]; N],
+            drift_a: 0.0,
+            drift_norm: 0.0,
+            since_hit: 0,
+            chop_phase: 0.0,
+            chop_mix: 0.0,
+            gate: 1.0,
+            cluster: FmCluster::new(0x7269_6465),
+            noise: Noise::new(0x7772_7368),
+            drift_noise: Noise::new(0x6469_7274),
+            stick: Stick::new(STICK_TOCK_HZ),
+            wash: Default::default(),
+            sizzle: Default::default(),
+            splash: Default::default(),
+        };
+        ride.set_sample_rate(sample_rate);
+        ride
+    }
+
+    pub fn set_sample_rate(&mut self, sample_rate: f32) {
+        self.sample_rate = sample_rate;
+        self.attack_step = 1.0 / (ATTACK_S * sample_rate);
+        self.strike_coef = decay_coef(STRIKE_INDEX_TAU_S, sample_rate);
+        self.splash_coef = decay_coef(SPLASH_TAU_S, sample_rate);
+        self.sizzle_coef = decay_coef(SIZZLE_TAU_S, sample_rate);
+        self.wash_lp_a = 1.0 - (-TAU * WASH_LP_HZ / sample_rate).exp();
+        self.chop_edge_coef = 1.0 - (-1.0 / (CHOP_EDGE_S * sample_rate)).exp();
+        self.chop_hold = (CHOP_HOLD_S * sample_rate) as u32;
+        self.chop_fade_step = 1.0 / (CHOP_FADE_IN_S * sample_rate);
+        self.cluster.set(CLUSTER_HZ, CLUSTER_DRIFT_HZ, sample_rate);
+        self.stick.set_sample_rate(sample_rate);
+        for (bp, &(hz, q, _)) in self.wash.iter_mut().zip(&WASH_FORMANTS) {
+            bp.set(hz, q, sample_rate);
+        }
+        for (bp, &(hz, q, _)) in self.sizzle.iter_mut().zip(&SIZZLE_FORMANTS) {
+            bp.set(hz, q, sample_rate);
+        }
+        for (bp, &(hz, q, _)) in self.splash.iter_mut().zip(&SPLASH_FORMANTS) {
+            bp.set(hz, q, sample_rate);
+        }
+        self.drift_a = 1.0 - (-TAU * DIRT_DRIFT_HZ / sample_rate).exp();
+        self.drift_norm = two_pole_norm(self.drift_a);
+        self.control_counter = 0;
+    }
+
+    pub fn reset(&mut self) {
+        self.active = false;
+        self.partial_envs = [0.0; N];
+        self.wash_env = 0.0;
+        self.splash_env = 0.0;
+        self.sizzle_env = 0.0;
+        self.wash_lp = [0.0; 2];
+        self.cluster.reset();
+        self.stick.reset();
+        self.wash.iter_mut().for_each(BandPass::reset);
+        self.sizzle.iter_mut().for_each(BandPass::reset);
+        self.splash.iter_mut().for_each(BandPass::reset);
+    }
+
+    pub fn trigger(&mut self, velocity: f32) {
+        // Each envelope restarts from its current level (relative to the new
+        // velocity) and ramps up to full: phases keep running, so no click.
+        let scale = if self.active {
+            self.velocity / velocity.max(1e-3)
+        } else {
+            0.0
+        };
+        let current = |env: f32, start: f32, ramp: f32| {
+            ((start + (1.0 - start) * ramp) * env * scale).min(1.0)
+        };
+        for k in 0..N {
+            self.partial_starts[k] =
+                current(self.partial_envs[k], self.partial_starts[k], self.ramp);
+        }
+        self.wash_start = current(self.wash_env, self.wash_start, self.ramp);
+        if !self.active {
+            self.carrier_phases = [0.0; N];
+            self.modulator_phases = [0.0; N];
+        }
+        self.active = true;
+        self.velocity = velocity;
+        self.ramp = 0.0;
+        self.partial_envs = [1.0; N];
+        self.wash_env = 1.0;
+        self.strike_env = 1.0;
+        self.splash_env = 1.0;
+        self.sizzle_env = 1.0;
+        self.stick.strike(velocity, self.sample_rate);
+        self.since_hit = 0;
+        self.chop_phase = 0.0;
+        self.chop_mix = 0.0;
+        self.control_counter = 0;
+    }
+
+    /// Renders one sample. `decay`, `dirt` and `chop` are normalized 0..1.
+    pub fn next_sample(&mut self, decay: f32, dirt: f32, chop: f32) -> f32 {
+        if !self.active {
+            return 0.0;
+        }
+        let sr = self.sample_rate;
+        if self.control_counter == 0 {
+            let decay_s = exp_map(DECAY_S, decay);
+            for (coef, &(_, _, ratio, _)) in self.partial_coefs.iter_mut().zip(&PARTIALS) {
+                *coef = decay_coef(decay_s * ratio, sr);
+            }
+            self.wash_coef = decay_coef(decay_s * WASH_DECAY_RATIO, sr);
+            self.chop_inc = exp_map(CHOP_RATE_HZ, chop) / sr;
+        }
+        self.control_counter = (self.control_counter + 1) % CONTROL_PERIOD;
+
+        self.ramp = (self.ramp + self.attack_step).min(1.0);
+        let ramp = self.ramp;
+
+        // ---- Bell ----------------------------------------------------------------
+        let index = STRIKE_INDEX * self.strike_env + DIRT_INDEX * dirt * dirt;
+        self.strike_env *= self.strike_coef;
+        let drift_depth = DIRT_DRIFT * dirt * self.drift_norm;
+        let mut bell = 0.0;
+        for (k, &(hz, amp, _, ratio)) in PARTIALS.iter().enumerate() {
+            let inc = hz * PITCH_SCALE / sr;
+            let wobble = if dirt > 0.0 {
+                let lp = &mut self.drifts[k];
+                lp[0] += self.drift_a * (self.drift_noise.next_sample() - lp[0]);
+                lp[1] += self.drift_a * (lp[0] - lp[1]);
+                (drift_depth * lp[1]).clamp(-0.5, 0.5)
+            } else {
+                0.0
+            };
+            let modulator = (TAU * self.modulator_phases[k]).sin();
+            let env = self.partial_envs[k]
+                * (self.partial_starts[k] + (1.0 - self.partial_starts[k]) * ramp);
+            bell += (TAU * self.carrier_phases[k] + index * modulator).sin() * amp * env;
+            self.carrier_phases[k] = (self.carrier_phases[k] + inc).fract();
+            self.modulator_phases[k] =
+                (self.modulator_phases[k] + inc * ratio * (1.0 + wobble)).fract();
+            self.partial_envs[k] *= self.partial_coefs[k];
+        }
+
+        // ---- Wash ----------------------------------------------------------------
+        let white = self.noise.next_sample();
+        let metal = self.cluster.next_sample(CLUSTER_INDEX, CLUSTER_DRIFT) + white * NOISE_MIX;
+        let mut wash = 0.0;
+        for (bp, &(_, _, gain)) in self.wash.iter_mut().zip(&WASH_FORMANTS) {
+            wash += bp.process(metal) * gain;
+        }
+        self.wash_lp[0] += self.wash_lp_a * (wash - self.wash_lp[0]);
+        self.wash_lp[1] += self.wash_lp_a * (self.wash_lp[0] - self.wash_lp[1]);
+        let wash = self.wash_lp[1];
+        let wash_env = self.wash_env * (self.wash_start + (1.0 - self.wash_start) * ramp);
+        self.wash_env *= self.wash_coef;
+        let mut sizzle = 0.0;
+        for (bp, &(_, _, gain)) in self.sizzle.iter_mut().zip(&SIZZLE_FORMANTS) {
+            sizzle += bp.process(metal) * gain;
+        }
+        // Rides the attack ramp, so a re-hit swells in like the rest.
+        let sizzle = sizzle * self.sizzle_env * ramp * SIZZLE_LEVEL;
+        self.sizzle_env *= self.sizzle_coef;
+
+        // ---- Stick on metal ------------------------------------------------------
+        let mut splash = 0.0;
+        for (bp, &(_, _, gain)) in self.splash.iter_mut().zip(&SPLASH_FORMANTS) {
+            splash += bp.process(metal) * gain;
+        }
+        let tick = splash * self.splash_env * ramp * SPLASH_LEVEL
+            + self.stick.process(white) * STICK_LEVEL;
+        self.splash_env *= self.splash_coef;
+
+        let body = bell * BELL_LEVEL + wash * wash_env * WASH_LEVEL + sizzle;
+        let out = (body * self.chop_gate(chop) + tick) * self.velocity;
+
+        if self.partial_envs.iter().all(|&e| e < SILENCE)
+            && self.wash_env < SILENCE
+            && !self.stick.in_contact()
+        {
+            self.active = false;
+        }
+        out * OUTPUT_GAIN
+    }
+
+    /// Square gate restarting on each hit: the first `CHOP_HOLD_S` pass through,
+    /// then the gate fades in at a depth rising with the knob.
+    fn chop_gate(&mut self, chop: f32) -> f32 {
+        if chop <= 0.0 {
+            self.gate = 1.0;
+            return 1.0;
+        }
+        if self.since_hit < self.chop_hold {
+            self.since_hit += 1;
+        } else {
+            self.chop_mix = (self.chop_mix + self.chop_fade_step).min(1.0);
+            self.chop_phase = (self.chop_phase + self.chop_inc).fract();
+        }
+        let depth = (chop * CHOP_DEPTH_RISE).min(1.0) * self.chop_mix;
+        let target = if self.chop_phase < 0.5 {
+            1.0
+        } else {
+            1.0 - depth
+        };
+        self.gate += self.chop_edge_coef * (target - self.gate);
+        self.gate
+    }
+}
+
+/// Normalization of noise low-passed by two one-poles (coefficient `a`, pole
+/// p = 1 - a), which keep a fraction a^4 (1 + p^2) / (1 - p^2)^3 of its power;
+/// uniform noise has a variance of 1/3.
+fn two_pole_norm(a: f32) -> f32 {
+    let p2 = (1.0 - a) * (1.0 - a);
+    let power = a.powi(4) * (1.0 + p2) / (1.0 - p2).powi(3);
+    (3.0 / power).sqrt()
+}
+
+/// Exponential knob mapping between `range.0` and `range.1`.
+fn exp_map(range: (f32, f32), x: f32) -> f32 {
+    range.0 * (range.1 / range.0).powf(x)
+}
+
+/// Per-sample multiplier for an exponential decay with time constant `tau_s`.
+fn decay_coef(tau_s: f32, sample_rate: f32) -> f32 {
+    (-1.0 / (tau_s * sample_rate)).exp()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const SR: f32 = 48_000.0;
+
+    fn render(ride: &mut Ride, n: usize, decay: f32, dirt: f32, chop: f32) -> Vec<f32> {
+        (0..n)
+            .map(|_| ride.next_sample(decay, dirt, chop))
+            .collect()
+    }
+
+    fn rms(x: &[f32]) -> f32 {
+        (x.iter().map(|s| s * s).sum::<f32>() / x.len() as f32).sqrt()
+    }
+
+    #[test]
+    fn silent_until_triggered() {
+        let mut ride = Ride::new(SR);
+        assert!(render(&mut ride, 512, 0.5, 0.5, 0.5)
+            .iter()
+            .all(|&s| s == 0.0));
+    }
+
+    #[test]
+    fn output_is_bounded_and_finite() {
+        for &(dirt, chop) in &[(0.0, 0.0), (1.0, 0.0), (0.0, 1.0), (1.0, 1.0)] {
+            let mut ride = Ride::new(SR);
+            ride.trigger(1.0);
+            let out = render(&mut ride, 2 * SR as usize, 1.0, dirt, chop);
+            let peak = out.iter().fold(0.0f32, |m, s| m.max(s.abs()));
+            println!("dirt {dirt} chop {chop}: peak {peak:.2}");
+            assert!(peak > 0.05 && peak <= 1.5);
+            assert!(out.iter().all(|s| s.is_finite()));
+        }
+    }
+
+    #[test]
+    fn short_decay_goes_idle() {
+        let mut ride = Ride::new(SR);
+        ride.trigger(1.0);
+        render(&mut ride, 4 * SR as usize, 0.0, 0.2, 0.0);
+        assert!(!ride.active);
+    }
+
+    #[test]
+    fn longer_decay_keeps_more_tail() {
+        let tail = |decay: f32| {
+            let mut ride = Ride::new(SR);
+            ride.trigger(1.0);
+            rms(&render(&mut ride, 2 * SR as usize, decay, 0.2, 0.0)[SR as usize..])
+        };
+        assert!(tail(1.0) > 10.0 * tail(0.3));
+    }
+
+    #[test]
+    fn chop_gates_the_tail_but_not_the_ping() {
+        let mut clean = Ride::new(SR);
+        let mut chopped = Ride::new(SR);
+        clean.trigger(1.0);
+        chopped.trigger(1.0);
+        let a = render(&mut clean, SR as usize / 2, 0.6, 0.0, 0.0);
+        let b = render(&mut chopped, SR as usize / 2, 0.6, 0.0, 1.0);
+        // The first 30 ms are identical.
+        let hold = (CHOP_HOLD_S * SR) as usize;
+        assert_eq!(a[..hold], b[..hold]);
+        // Afterwards, 5 ms windows alternate between open and nearly shut.
+        let win = (0.005 * SR) as usize;
+        let ratios: Vec<f32> = (SR as usize / 10..SR as usize / 2 - win)
+            .step_by(win)
+            .map(|i| rms(&b[i..i + win]) / rms(&a[i..i + win]).max(1e-9))
+            .collect();
+        assert!(ratios.iter().any(|&r| r > 0.8) && ratios.iter().any(|&r| r < 0.2));
+    }
+
+    #[test]
+    fn dirt_spreads_the_spectrum() {
+        // More FM index -> more zero crossings in the tail.
+        let crossings = |dirt: f32| {
+            let mut ride = Ride::new(SR);
+            ride.trigger(1.0);
+            let out = render(&mut ride, SR as usize / 2, 0.6, dirt, 0.0);
+            out[SR as usize / 10..]
+                .windows(2)
+                .filter(|p| p[0] < 0.0 && p[1] >= 0.0)
+                .count()
+        };
+        assert!(crossings(1.0) > crossings(0.0));
+    }
+}

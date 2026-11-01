@@ -1,0 +1,447 @@
+//! Crash: a chaotic FM cluster and white noise, both grainy, shaped by two
+//! groups of broad metallic formants. The low group (body) peaks right on the
+//! hit and falls; the high group (wash) blooms by ~13 dB over the first ~100 ms
+//! then fades slowly. `Abrasiveness` adds bit-crushing (relative to the
+//! envelope), asymmetrical clipping and high-frequency bite; `Grit-Buffer`
+//! freezes micro-windows of the crash and loops them erratically.
+
+use super::cymbal::{FmCluster, Grain};
+use super::{asym_tanh, BandPass, DcBlocker, Noise, Stick};
+
+// ---- Metal source ------------------------------------------------------------------
+
+const CLUSTER_HZ: [f32; 6] = [331.0, 487.0, 709.0, 953.0, 1_279.0, 1_621.0];
+const CLUSTER_INDEX: f32 = 3.0;
+const CLUSTER_DRIFT_HZ: f32 = 8.0;
+const CLUSTER_DRIFT: f32 = 0.02;
+const CLUSTER_MIX: f32 = 1.0;
+const NOISE_MIX: f32 = 0.8;
+const GRAIN_RATE_HZ: f32 = 800.0;
+const GRAIN_TAU_S: f32 = 0.0005;
+/// The grain sounds like dirt, so it belongs to `Abrasiveness`: depth = this * A^2.
+const GRAIN_MAX_DEPTH: f32 = 0.6;
+
+/// Formants (Hz, Q, gain) on the bumps of the reference crash spectrum. Broad
+/// enough to stay a wash, not notes.
+const BODY_FORMANTS: [(f32, f32, f32); 4] = [
+    (380.0, 1.0, 0.6),
+    (650.0, 1.0, 1.2),
+    (1_260.0, 4.0, 0.8),
+    (1_780.0, 4.0, 1.0),
+];
+const WASH_FORMANTS: [(f32, f32, f32); 5] = [
+    (2_520.0, 4.0, 1.0),
+    (3_175.0, 4.0, 1.0),
+    (4_000.0, 3.0, 1.0),
+    (5_300.0, 3.0, 0.8),
+    (8_900.0, 2.0, 0.25),
+];
+/// The broad body formants leak highs on their 6 dB/octave skirts, which would
+/// fill the wash band before it blooms: two one-poles darken the body group.
+const BODY_LP_HZ: f32 = 3_000.0;
+/// Index of the first wash formant that `Abrasiveness` lifts (the bite).
+const BITE_FROM: usize = 2;
+const BITE_GAIN: f32 = 1.5;
+/// Makes up for the power the narrow formants take out of the source.
+const BODY_GAIN: f32 = 1.5;
+const WASH_GAIN: f32 = 1.5;
+
+// ---- Envelopes ---------------------------------------------------------------------
+
+/// Wash decay time constant mapped by `Decay` (reference: ~10 dB/s, tau ~0.9 s).
+const DECAY_S: (f32, f32) = (0.2, 2.5);
+/// The wash starts this low (-20 dB) and blooms up to full level in ~150 ms.
+const WASH_START: f32 = 0.1;
+const BLOOM_TAU_S: f32 = 0.090;
+/// The body falls fast to this share, then follows the wash.
+const BODY_SUSTAIN: f32 = 0.45;
+const BODY_FAST_RATIO: f32 = 0.1;
+const BODY_FAST_TAU_S: (f32, f32) = (0.040, 0.150);
+const ATTACK_S: f32 = 0.0005;
+
+/// Stick on metal: a bright "tock".
+const STICK_TOCK_HZ: f32 = 4_000.0;
+const STICK_LEVEL: f32 = 0.3;
+
+// ---- Abrasiveness ------------------------------------------------------------------
+
+/// Bit depth relative to the envelope, from nearly clean to crushed.
+const BITS: (f32, f32) = (14.0, 3.0);
+/// The crushed and clipped signals fade in over the first half of the knob.
+const CRUSH_FADE: f32 = 2.0;
+const CLIP_MAX_GAIN: f32 = 6.0;
+const CLIP_MAX_BIAS: f32 = 0.2;
+
+// ---- Grit-Buffer -------------------------------------------------------------------
+
+/// Freezes per second at full knob (and the slowest rate just above 0).
+const GRIT_RATE_HZ: (f32, f32) = (1.0, 12.0);
+/// Window length and how many times it plays.
+const GRIT_WINDOW_S: (f32, f32) = (0.005, 0.040);
+const GRIT_REPEATS: (f32, f32) = (2.0, 12.0);
+/// Chance, at each pass, that the read head jumps by up to a third of a window.
+const GRIT_JUMP_CHANCE: f32 = 0.3;
+/// Fades at each pass, so the loop buzzes rather than clicks.
+const GRIT_FADE_S: f32 = 0.001;
+/// Power of two, long enough for the longest window plus jumps at 192 kHz.
+const GRIT_LEN: usize = 16_384;
+
+/// Brings the mix to a peak of ~0.4 before the abrasive clipper, where tanh is
+/// still nearly linear: low Abrasiveness stays clean.
+const MIX_GAIN: f32 = 0.075;
+const OUTPUT_GAIN: f32 = 3.3;
+const CONTROL_PERIOD: u32 = 16;
+const SILENCE: f32 = 1e-4;
+
+#[derive(Debug)]
+pub struct Crash {
+    sample_rate: f32,
+    attack_step: f32,
+    bloom_coef: f32,
+    body_lp_a: f32,
+
+    control_counter: u32,
+    wash_coef: f32,
+    body_fast_coef: f32,
+    crush_levels: f32,
+
+    active: bool,
+    velocity: f32,
+    ramp: f32,
+    wash_env: f32,
+    bloom: f32,
+    body_fast: f32,
+    body_lp: [f32; 2],
+
+    cluster: FmCluster,
+    noise: Noise,
+    grain: Grain,
+    stick: Stick,
+    body: [BandPass; BODY_FORMANTS.len()],
+    wash: [BandPass; WASH_FORMANTS.len()],
+    dc: DcBlocker,
+
+    grit: Box<[f32]>,
+    grit_pos: usize,
+    grit_rng: Noise,
+    /// Remaining passes of the current loop (0 = not looping).
+    grit_passes: u32,
+    grit_start: usize,
+    grit_len: usize,
+    grit_index: usize,
+    grit_fade: usize,
+    out_level: f32,
+}
+
+impl Crash {
+    pub fn new(sample_rate: f32) -> Self {
+        let mut crash = Self {
+            sample_rate,
+            attack_step: 0.0,
+            bloom_coef: 0.0,
+            body_lp_a: 0.0,
+            control_counter: 0,
+            wash_coef: 0.0,
+            body_fast_coef: 0.0,
+            crush_levels: 0.0,
+            active: false,
+            velocity: 0.0,
+            ramp: 0.0,
+            wash_env: 0.0,
+            bloom: 0.0,
+            body_fast: 0.0,
+            body_lp: [0.0; 2],
+            cluster: FmCluster::new(0x6372_7368),
+            noise: Noise::new(0x6e6f_6973),
+            grain: Grain::new(GRAIN_RATE_HZ, GRAIN_TAU_S, 0x6772_6169),
+            stick: Stick::new(STICK_TOCK_HZ),
+            body: Default::default(),
+            wash: Default::default(),
+            dc: DcBlocker::default(),
+            grit: vec![0.0; GRIT_LEN].into_boxed_slice(),
+            grit_pos: 0,
+            grit_rng: Noise::new(0x6772_6974),
+            grit_passes: 0,
+            grit_start: 0,
+            grit_len: 1,
+            grit_index: 0,
+            grit_fade: 1,
+            out_level: 0.0,
+        };
+        crash.set_sample_rate(sample_rate);
+        crash
+    }
+
+    pub fn set_sample_rate(&mut self, sample_rate: f32) {
+        self.sample_rate = sample_rate;
+        self.attack_step = 1.0 / (ATTACK_S * sample_rate);
+        self.bloom_coef = decay_coef(BLOOM_TAU_S, sample_rate);
+        self.body_lp_a = 1.0 - (-std::f32::consts::TAU * BODY_LP_HZ / sample_rate).exp();
+        self.cluster.set(CLUSTER_HZ, CLUSTER_DRIFT_HZ, sample_rate);
+        self.grain.set_sample_rate(sample_rate);
+        self.stick.set_sample_rate(sample_rate);
+        for (bp, &(hz, q, _)) in self.body.iter_mut().zip(&BODY_FORMANTS) {
+            bp.set(hz, q, sample_rate);
+        }
+        for (bp, &(hz, q, _)) in self.wash.iter_mut().zip(&WASH_FORMANTS) {
+            bp.set(hz, q, sample_rate);
+        }
+        self.dc.set_sample_rate(sample_rate);
+        self.grit_fade = ((GRIT_FADE_S * sample_rate) as usize).max(1);
+        self.control_counter = 0;
+    }
+
+    pub fn reset(&mut self) {
+        self.active = false;
+        self.wash_env = 0.0;
+        self.body_fast = 0.0;
+        self.body_lp = [0.0; 2];
+        self.cluster.reset();
+        self.stick.reset();
+        self.body.iter_mut().for_each(BandPass::reset);
+        self.wash.iter_mut().for_each(BandPass::reset);
+        self.dc.reset();
+        self.grit.fill(0.0);
+        self.grit_passes = 0;
+        self.out_level = 0.0;
+    }
+
+    /// Strikes the cymbal again: the filters keep ringing, the envelopes restart
+    /// from the current level so a re-hit adds to the wash.
+    pub fn trigger(&mut self, velocity: f32) {
+        if !self.active {
+            self.ramp = 0.0;
+        }
+        self.active = true;
+        self.velocity = velocity;
+        self.wash_env = 1.0;
+        self.bloom = 1.0;
+        self.body_fast = 1.0;
+        self.stick.strike(velocity, self.sample_rate);
+        self.control_counter = 0;
+    }
+
+    /// Renders one sample. `decay`, `abrasiveness` and `grit` are normalized 0..1.
+    pub fn next_sample(&mut self, decay: f32, abrasiveness: f32, grit: f32) -> f32 {
+        if !self.active {
+            return 0.0;
+        }
+        let sr = self.sample_rate;
+        let a = abrasiveness;
+        if self.control_counter == 0 {
+            let decay_s = exp_map(DECAY_S, decay);
+            self.wash_coef = decay_coef(decay_s, sr);
+            let fast = (decay_s * BODY_FAST_RATIO).clamp(BODY_FAST_TAU_S.0, BODY_FAST_TAU_S.1);
+            self.body_fast_coef = decay_coef(fast, sr);
+            self.crush_levels = (BITS.0 + (BITS.1 - BITS.0) * a).exp2() * 0.5;
+        }
+        self.control_counter = (self.control_counter + 1) % CONTROL_PERIOD;
+
+        // ---- Metal source ------------------------------------------------------
+        let white = self.noise.next_sample();
+        let metal = (self.cluster.next_sample(CLUSTER_INDEX, CLUSTER_DRIFT) * CLUSTER_MIX
+            + white * NOISE_MIX)
+            * self.grain.next_gain(GRAIN_MAX_DEPTH * a * a);
+
+        let mut body = 0.0;
+        for (bp, &(_, _, gain)) in self.body.iter_mut().zip(&BODY_FORMANTS) {
+            body += bp.process(metal) * gain;
+        }
+        self.body_lp[0] += self.body_lp_a * (body - self.body_lp[0]);
+        self.body_lp[1] += self.body_lp_a * (self.body_lp[0] - self.body_lp[1]);
+        let body = self.body_lp[1];
+        let mut wash = 0.0;
+        for (k, (bp, &(_, _, gain))) in self.wash.iter_mut().zip(&WASH_FORMANTS).enumerate() {
+            let bite = if k >= BITE_FROM {
+                1.0 + BITE_GAIN * a
+            } else {
+                1.0
+            };
+            wash += bp.process(metal) * gain * bite;
+        }
+
+        // ---- Envelopes -------------------------------------------------------------
+        self.ramp = (self.ramp + self.attack_step).min(1.0);
+        let level = self.ramp * self.velocity;
+        let wash_amp = self.wash_env * (1.0 - (1.0 - WASH_START) * self.bloom);
+        let body_amp = self.wash_env * BODY_SUSTAIN + self.body_fast * (1.0 - BODY_SUSTAIN);
+        self.wash_env *= self.wash_coef;
+        self.bloom *= self.bloom_coef;
+        self.body_fast *= self.body_fast_coef;
+
+        let stick = self.stick.process(white) * STICK_LEVEL;
+        let mut out = ((body * body_amp * BODY_GAIN + wash * wash_amp * WASH_GAIN) * level
+            + stick * self.velocity)
+            * MIX_GAIN;
+
+        // ---- Abrasiveness ------------------------------------------------------------
+        if a > 0.0 {
+            // Crush relative to the envelope, so the tail stays as dirty as the hit.
+            // Both the crush and the clipper fade in over the first quarter of the
+            // knob, so leaving 0 does not jump.
+            let fade = (a * CRUSH_FADE).min(1.0);
+            let scale = (self.wash_env * self.velocity * MIX_GAIN).max(1e-6);
+            let crushed = (out / scale * self.crush_levels).round() / self.crush_levels * scale;
+            out += (crushed - out) * fade;
+            // Dividing by sqrt(gain) keeps the peaks within ~2 dB across the knob.
+            let gain = 1.0 + CLIP_MAX_GAIN * a * a;
+            let clipped = asym_tanh(out, gain, CLIP_MAX_BIAS * a) / gain.sqrt();
+            out += (clipped - out) * fade;
+            out = self.dc.process(out);
+        }
+
+        // ---- Grit-Buffer -------------------------------------------------------------
+        let out = self.grit_buffer(out, grit);
+
+        let out = out * OUTPUT_GAIN;
+        self.out_level = out.abs().max(self.out_level * 0.999);
+        if self.wash_env < SILENCE && !self.stick.in_contact() && self.grit_passes == 0 {
+            self.active = false;
+        }
+        out
+    }
+
+    /// Records `input` and, at random moments, replays a frozen micro-window of
+    /// it several times, its read head jumping now and then.
+    fn grit_buffer(&mut self, input: f32, grit: f32) -> f32 {
+        let mask = GRIT_LEN - 1;
+        self.grit[self.grit_pos] = input;
+        self.grit_pos = (self.grit_pos + 1) & mask;
+        if grit <= 0.0 && self.grit_passes == 0 {
+            return input;
+        }
+        let sr = self.sample_rate;
+        let unit = |rng: &mut Noise| 0.5 + 0.5 * rng.next_sample();
+
+        if self.grit_passes == 0 {
+            let rate = GRIT_RATE_HZ.0 + (GRIT_RATE_HZ.1 - GRIT_RATE_HZ.0) * grit;
+            if unit(&mut self.grit_rng) >= rate / sr {
+                return input;
+            }
+            let window =
+                GRIT_WINDOW_S.0 + (GRIT_WINDOW_S.1 - GRIT_WINDOW_S.0) * unit(&mut self.grit_rng);
+            self.grit_len = ((window * sr) as usize).max(4 * self.grit_fade);
+            self.grit_start = (self.grit_pos + GRIT_LEN - self.grit_len) & mask;
+            let repeats = GRIT_REPEATS.0 + (GRIT_REPEATS.1 - GRIT_REPEATS.0) * grit;
+            self.grit_passes = (repeats * (0.5 + unit(&mut self.grit_rng))) as u32 + 1;
+            self.grit_index = 0;
+        }
+
+        let i = self.grit_index;
+        let edge = i.min(self.grit_len - 1 - i).min(self.grit_fade) as f32 / self.grit_fade as f32;
+        let looped = self.grit[(self.grit_start + i) & mask];
+        self.grit_index += 1;
+        if self.grit_index >= self.grit_len {
+            self.grit_index = 0;
+            self.grit_passes -= 1;
+            if unit(&mut self.grit_rng) < GRIT_JUMP_CHANCE {
+                // Jump back by up to a third of a window, never into unrecorded future.
+                let jump = (unit(&mut self.grit_rng) * self.grit_len as f32 / 3.0) as usize;
+                self.grit_start = (self.grit_start + GRIT_LEN - jump) & mask;
+            }
+        }
+        // Crossfade with the live crash at the window edges.
+        input + (looped - input) * edge
+    }
+}
+
+/// Exponential knob mapping between `range.0` and `range.1`.
+fn exp_map(range: (f32, f32), x: f32) -> f32 {
+    range.0 * (range.1 / range.0).powf(x)
+}
+
+/// Per-sample multiplier for an exponential decay with time constant `tau_s`.
+fn decay_coef(tau_s: f32, sample_rate: f32) -> f32 {
+    (-1.0 / (tau_s * sample_rate)).exp()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const SR: f32 = 48_000.0;
+
+    fn render(crash: &mut Crash, n: usize, decay: f32, abrasive: f32, grit: f32) -> Vec<f32> {
+        (0..n)
+            .map(|_| crash.next_sample(decay, abrasive, grit))
+            .collect()
+    }
+
+    fn rms(x: &[f32]) -> f32 {
+        (x.iter().map(|s| s * s).sum::<f32>() / x.len() as f32).sqrt()
+    }
+
+    #[test]
+    fn silent_until_triggered() {
+        let mut crash = Crash::new(SR);
+        assert!(render(&mut crash, 512, 0.5, 0.5, 0.5)
+            .iter()
+            .all(|&s| s == 0.0));
+    }
+
+    #[test]
+    fn output_is_bounded_and_finite() {
+        for &(abrasive, grit) in &[(0.0, 0.0), (1.0, 0.0), (0.0, 1.0), (1.0, 1.0)] {
+            let mut crash = Crash::new(SR);
+            crash.trigger(1.0);
+            let out = render(&mut crash, 2 * SR as usize, 1.0, abrasive, grit);
+            let peak = out.iter().fold(0.0f32, |m, s| m.max(s.abs()));
+            println!("abrasive {abrasive} grit {grit}: peak {peak:.2}");
+            assert!(peak > 0.05 && peak <= 1.5);
+            assert!(out.iter().all(|s| s.is_finite()));
+        }
+    }
+
+    #[test]
+    fn short_decay_goes_idle() {
+        let mut crash = Crash::new(SR);
+        crash.trigger(1.0);
+        render(&mut crash, 4 * SR as usize, 0.0, 0.2, 0.0);
+        assert!(!crash.active);
+    }
+
+    #[test]
+    fn longer_decay_keeps_more_tail() {
+        let tail = |decay: f32| {
+            let mut crash = Crash::new(SR);
+            crash.trigger(1.0);
+            rms(&render(&mut crash, 2 * SR as usize, decay, 0.0, 0.0)[SR as usize..])
+        };
+        assert!(tail(1.0) > 10.0 * tail(0.3));
+    }
+
+    #[test]
+    fn wash_blooms_after_the_hit() {
+        let wash_amp = |crash: &Crash| crash.wash_env * (1.0 - (1.0 - WASH_START) * crash.bloom);
+        let mut crash = Crash::new(SR);
+        crash.trigger(1.0);
+        render(&mut crash, 1, 0.6, 0.0, 0.0);
+        let early = wash_amp(&crash);
+        render(&mut crash, 4_800, 0.6, 0.0, 0.0);
+        // ~+11 dB by 100 ms (blooming from -13 dB while the decay starts).
+        assert!(wash_amp(&crash) > 3.0 * early);
+    }
+
+    #[test]
+    fn grit_buffer_repeats_windows() {
+        // With the knob up the output holds exact repeats of earlier material.
+        let mut crash = Crash::new(SR);
+        crash.trigger(1.0);
+        let out = render(&mut crash, SR as usize, 0.6, 0.0, 1.0);
+        let mut clean = Crash::new(SR);
+        clean.trigger(1.0);
+        let dry = render(&mut clean, SR as usize, 0.6, 0.0, 0.0);
+        let changed = out.iter().zip(&dry).filter(|(a, b)| a != b).count();
+        assert!(changed > SR as usize / 20, "only {changed} samples looped");
+    }
+
+    #[test]
+    fn grit_off_never_loops() {
+        let mut crash = Crash::new(SR);
+        crash.trigger(1.0);
+        for _ in 0..SR as usize {
+            crash.next_sample(0.6, 0.3, 0.0);
+            assert_eq!(crash.grit_passes, 0);
+        }
+    }
+}

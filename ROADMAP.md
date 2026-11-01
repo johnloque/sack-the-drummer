@@ -14,7 +14,7 @@
 
 - [ ] **Phase 3: DSP Pure Synthesis Engine**
   - [x] Implement Kick (Decay/Drive/Detonate) & Snare (Decay/Garageness/Slag) DSP models.
-  - [ ] Implement Hi-Hat (Opening/Pitch/Scraping) & Toms (Decay/Tension/Dislocate, Sub-Mutate) DSP models.
+  - [x] Implement Hi-Hat (Opening/Pitch/Scraping) & Toms (Decay/Tension/Dislocate, Sub-Mutate) DSP models.
   - [ ] Implement Cymbals (Crash: Grit-Buffer, Ride: Chop) & Tambourine/Shaker (Jangle/Rattle-Rust) DSP models.
   - [ ] Implement Global FX chain (HPF/LPF, Saturation, Groove, Artillery).
 

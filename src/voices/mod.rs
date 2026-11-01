@@ -7,17 +7,22 @@ use std::f32::consts::{PI, TAU};
 use crate::params::SackParams;
 use crate::NUM_VOICES;
 
+pub mod crash;
+pub mod cymbal;
 pub mod high_tom;
 pub mod hihat;
 pub mod kick;
 pub mod low_tom;
+pub mod ride;
 pub mod snare;
 pub mod tom;
 
+use crash::Crash;
 use high_tom::HighTom;
 use hihat::HiHat;
 use kick::Kick;
 use low_tom::LowTom;
+use ride::Ride;
 use snare::Snare;
 
 /// Output-bus index of each voice, matching `VOICE_NAMES`.
@@ -26,6 +31,8 @@ pub const SNARE: usize = 1;
 pub const HIHAT: usize = 2;
 pub const HIGH_TOM: usize = 3;
 pub const LOW_TOM: usize = 4;
+pub const CRASH: usize = 5;
+pub const RIDE: usize = 6;
 
 pub struct Voices {
     pub kick: Kick,
@@ -33,6 +40,8 @@ pub struct Voices {
     pub hihat: HiHat,
     pub high_tom: HighTom,
     pub low_tom: LowTom,
+    pub crash: Crash,
+    pub ride: Ride,
 }
 
 impl Voices {
@@ -43,6 +52,8 @@ impl Voices {
             hihat: HiHat::new(sample_rate),
             high_tom: HighTom::new(sample_rate),
             low_tom: LowTom::new(sample_rate),
+            crash: Crash::new(sample_rate),
+            ride: Ride::new(sample_rate),
         }
     }
 
@@ -52,6 +63,8 @@ impl Voices {
         self.hihat.set_sample_rate(sample_rate);
         self.high_tom.set_sample_rate(sample_rate);
         self.low_tom.set_sample_rate(sample_rate);
+        self.crash.set_sample_rate(sample_rate);
+        self.ride.set_sample_rate(sample_rate);
     }
 
     pub fn reset(&mut self) {
@@ -60,6 +73,8 @@ impl Voices {
         self.hihat.reset();
         self.high_tom.reset();
         self.low_tom.reset();
+        self.crash.reset();
+        self.ride.reset();
     }
 
     pub fn trigger(&mut self, voice: usize, velocity: f32) {
@@ -69,6 +84,8 @@ impl Voices {
             HIHAT => self.hihat.trigger(velocity),
             HIGH_TOM => self.high_tom.trigger(velocity),
             LOW_TOM => self.low_tom.trigger(velocity),
+            CRASH => self.crash.trigger(velocity),
+            RIDE => self.ride.trigger(velocity),
             // Remaining voices land one at a time in Phase 3.
             _ => {}
         }
@@ -123,6 +140,24 @@ impl Voices {
                 p.decay.smoothed.next(),
                 p.tension.smoothed.next(),
                 p.sub_mutate.smoothed.next(),
+            );
+
+        let p = &params.crash;
+        let level = p.level.smoothed.next();
+        frame[CRASH] = level
+            * self.crash.next_sample(
+                p.decay.smoothed.next(),
+                p.abrasiveness.smoothed.next(),
+                p.grit_buffer.smoothed.next(),
+            );
+
+        let p = &params.ride;
+        let level = p.level.smoothed.next();
+        frame[RIDE] = level
+            * self.ride.next_sample(
+                p.decay.smoothed.next(),
+                p.dirt.smoothed.next(),
+                p.chop.smoothed.next(),
             );
 
         frame
