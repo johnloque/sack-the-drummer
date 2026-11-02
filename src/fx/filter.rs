@@ -1,78 +1,11 @@
-//! Global FX: the chain that colours the Master bus and, one instance per voice,
-//! the individual outputs whose "FX on Out" toggle is on.
-//!
-//! Order: Room -> Saturation -> HPF -> LPF -> Master Gain. The stages land one at
-//! a time; until then a stage passes the signal through untouched.
+//! Master HPF / LPF.
 
 use std::f32::consts::PI;
 
-use crate::params::{SackParams, CUTOFF_MAX_HZ, CUTOFF_MIN_HZ};
-
-/// The global FX parameters for one sample. Read once per sample and shared by
-/// the Master chain and every per-voice chain, so each smoother advances once.
-#[derive(Clone, Copy, Debug)]
-pub struct FxControls {
-    pub hpf_hz: f32,
-    pub lpf_hz: f32,
-    pub saturation: f32,
-    pub room_amount: f32,
-    pub room_size: f32,
-    pub gain: f32,
-}
-
-impl FxControls {
-    pub fn next(params: &SackParams) -> Self {
-        Self {
-            hpf_hz: params.hpf_cutoff.smoothed.next(),
-            lpf_hz: params.lpf_cutoff.smoothed.next(),
-            saturation: params.saturation.smoothed.next(),
-            room_amount: params.room_amount.smoothed.next(),
-            room_size: params.room_size.smoothed.next(),
-            gain: params.master_gain.smoothed.next(),
-        }
-    }
-}
-
-/// One stereo instance of the global FX chain.
-pub struct FxChain {
-    sample_rate: f32,
-    hpf: Butterworth4,
-    lpf: Butterworth4,
-}
-
-impl FxChain {
-    pub fn new(sample_rate: f32) -> Self {
-        Self {
-            sample_rate,
-            hpf: Butterworth4::new(FilterMode::HighPass),
-            lpf: Butterworth4::new(FilterMode::LowPass),
-        }
-    }
-
-    /// Sizes the delay lines (later, for the Room). Called from `initialize()`
-    /// only: never on the audio thread.
-    pub fn set_sample_rate(&mut self, sample_rate: f32) {
-        self.sample_rate = sample_rate;
-        self.reset();
-    }
-
-    /// Clears every tail, without reallocating.
-    pub fn reset(&mut self) {
-        self.hpf.reset();
-        self.lpf.reset();
-    }
-
-    pub fn process(&mut self, input: [f32; 2], controls: &FxControls) -> [f32; 2] {
-        let x = self.hpf.process(input, controls.hpf_hz, self.sample_rate);
-        let x = self.lpf.process(x, controls.lpf_hz, self.sample_rate);
-        x.map(|x| x * controls.gain)
-    }
-}
-
-// ---- HPF / LPF ----------------------------------------------------------------
+use crate::params::{CUTOFF_MAX_HZ, CUTOFF_MIN_HZ};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum FilterMode {
+pub enum FilterMode {
     HighPass,
     LowPass,
 }
@@ -105,7 +38,7 @@ struct SvfState {
 /// It always runs, but at its end stop (HPF at the minimum cutoff, LPF at the
 /// maximum) it outputs the dry signal: the default sound stays untouched, and
 /// the state is warm when the cutoff leaves the stop, so there is no jump.
-struct Butterworth4 {
+pub struct Butterworth4 {
     mode: FilterMode,
     /// Cutoff the coefficients were computed for (NaN: never).
     hz: f32,
@@ -115,7 +48,7 @@ struct Butterworth4 {
 }
 
 impl Butterworth4 {
-    fn new(mode: FilterMode) -> Self {
+    pub fn new(mode: FilterMode) -> Self {
         Self {
             mode,
             hz: f32::NAN,
@@ -124,7 +57,7 @@ impl Butterworth4 {
         }
     }
 
-    fn reset(&mut self) {
+    pub fn reset(&mut self) {
         self.state = [[SvfState::default(); 2]; 2];
         self.hz = f32::NAN;
     }
@@ -146,7 +79,7 @@ impl Butterworth4 {
         self.hz = hz;
     }
 
-    fn process(&mut self, input: [f32; 2], hz: f32, sample_rate: f32) -> [f32; 2] {
+    pub fn process(&mut self, input: [f32; 2], hz: f32, sample_rate: f32) -> [f32; 2] {
         if hz != self.hz {
             self.set(hz, sample_rate);
         }

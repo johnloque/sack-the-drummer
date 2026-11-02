@@ -257,6 +257,10 @@ pub struct SackParams {
     #[id = "saturation"]
     pub saturation: FloatParam,
 
+    /// Hard clipper after the saturation: threshold from 0 down to -24 dBFS.
+    #[id = "clipper"]
+    pub clipper: FloatParam,
+
     /// Wet level of the room ambience.
     #[id = "room"]
     pub room_amount: FloatParam,
@@ -362,6 +366,7 @@ impl Default for SackParams {
             hpf_cutoff: cutoff("HPF Cutoff", CUTOFF_MIN_HZ),
             lpf_cutoff: cutoff("LPF Cutoff", CUTOFF_MAX_HZ),
             saturation: percent("Saturation", 0.0),
+            clipper: percent("Clipper", 0.0),
             room_amount: percent("Room Amount", 0.15),
             room_size: percent("Room Size", 0.3),
             master_gain: FloatParam::new(

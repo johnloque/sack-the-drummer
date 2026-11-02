@@ -249,6 +249,37 @@ const FX_TAKES: &[FxTake] = &[
         name: "06_hpf_riser",
         automate: |p, t| set(&p.hpf_cutoff, glide(20.0, 2000.0, 8.0, t)),
     },
+    FxTake {
+        name: "07_saturation_25",
+        automate: |p, _| set(&p.saturation, 0.25),
+    },
+    FxTake {
+        name: "08_saturation_50",
+        automate: |p, _| set(&p.saturation, 0.5),
+    },
+    FxTake {
+        name: "09_saturation_75",
+        automate: |p, _| set(&p.saturation, 0.75),
+    },
+    FxTake {
+        name: "10_saturation_100",
+        automate: |p, _| set(&p.saturation, 1.0),
+    },
+    FxTake {
+        name: "11_clipper_50",
+        automate: |p, _| set(&p.clipper, 0.5),
+    },
+    FxTake {
+        name: "12_clipper_100",
+        automate: |p, _| set(&p.clipper, 1.0),
+    },
+    FxTake {
+        name: "13_saturation_50_clipper_75",
+        automate: |p, _| {
+            set(&p.saturation, 0.5);
+            set(&p.clipper, 0.75);
+        },
+    },
 ];
 
 /// The voice's Level and its 3 knobs, in the parameter order.
@@ -329,6 +360,7 @@ fn render(groove: &Groove, automate: Automation) -> Vec<f32> {
         &params.hpf_cutoff,
         &params.lpf_cutoff,
         &params.saturation,
+        &params.clipper,
         &params.room_amount,
         &params.room_size,
         &params.master_gain,
