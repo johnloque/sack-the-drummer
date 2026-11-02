@@ -1,9 +1,10 @@
 //! Offline listening test for the whole kit: basic rock patterns played through the
-//! plugin's own voice engine, before the GUI and the global FX exist.
+//! plugin's own engine (voices and global FX, at their default settings).
 //!
 //! `cargo run --release --example render_patterns` writes mono 48 kHz 16-bit WAV
-//! files of the Master mix (all voices at their default -6 dB Level, then 6 dB of
-//! headroom) to `target/renders/patterns/`.
+//! files of the Master mix (left channel; all voices at their default -6 dB Level,
+//! then 6 dB of headroom) to `target/renders/patterns/`, then the rock beat through
+//! a few global FX settings and sweeps to `target/renders/fx/`.
 //!
 //! Each row is one voice over a 16-step bar: `X` an accent (velocity 1.0), `x` a
 //! normal hit (0.7), `.` a rest; spaces only group the beats. A row can also set
@@ -15,8 +16,9 @@ mod common;
 
 use nih_plug::prelude::FloatParam;
 use sack_the_drummer::params::SackParams;
+use sack_the_drummer::engine::Engine;
 use sack_the_drummer::voices::{
-    Voices, CRASH, HIGH_TOM, HIHAT, KICK, LOW_TOM, RIDE, SNARE, TAMBOURINE,
+    CRASH, HIGH_TOM, HIHAT, KICK, LOW_TOM, RIDE, SNARE, TAMBOURINE,
 };
 use sack_the_drummer::NUM_VOICES;
 
@@ -194,6 +196,61 @@ const GROOVES: &[Groove] = &[
     },
 ];
 
+/// A global FX setting: sets the FX parameters at time `t` (seconds) of the take.
+type Automation = fn(&SackParams, f32);
+
+struct FxTake {
+    name: &'static str,
+    automate: Automation,
+}
+
+fn set(param: &FloatParam, value: f32) {
+    param.smoothed.reset(value);
+}
+
+/// Exponential glide from `from` to `to` over `length_s`, then holds.
+fn glide(from: f32, to: f32, length_s: f32, t: f32) -> f32 {
+    from * (to / from).powf((t / length_s).min(1.0))
+}
+
+/// Applied to the rock beat (5 bars at 120 BPM: 10 s, then the tail).
+const FX_TAKES: &[FxTake] = &[
+    FxTake {
+        name: "01_dry",
+        automate: |_, _| {},
+    },
+    FxTake {
+        name: "02_hpf_400",
+        automate: |p, _| set(&p.hpf_cutoff, 400.0),
+    },
+    FxTake {
+        name: "03_lpf_800",
+        automate: |p, _| set(&p.lpf_cutoff, 800.0),
+    },
+    FxTake {
+        name: "04_band_300_3k",
+        automate: |p, _| {
+            set(&p.hpf_cutoff, 300.0);
+            set(&p.lpf_cutoff, 3000.0);
+        },
+    },
+    FxTake {
+        name: "05_lpf_sweep_down_up",
+        automate: |p, t| {
+            let hz = if t < 5.0 {
+                glide(20_000.0, 150.0, 5.0, t)
+            } else {
+                glide(150.0, 20_000.0, 5.0, t - 5.0)
+            };
+            set(&p.lpf_cutoff, hz);
+        },
+    },
+    FxTake {
+        name: "06_hpf_riser",
+        automate: |p, t| set(&p.hpf_cutoff, glide(20.0, 2000.0, 8.0, t)),
+    },
+];
+
 /// The voice's Level and its 3 knobs, in the parameter order.
 fn controls(p: &SackParams, voice: usize) -> [&FloatParam; 4] {
     match voice {
@@ -260,7 +317,7 @@ fn parse(steps: &str) -> [Option<f32>; 16] {
     out
 }
 
-fn render(groove: &Groove) -> Vec<f32> {
+fn render(groove: &Groove, automate: Automation) -> Vec<f32> {
     let params = SackParams::default();
     // Outside a host nothing initializes the smoothers: start them on the defaults.
     for voice in 0..NUM_VOICES {
@@ -268,11 +325,22 @@ fn render(groove: &Groove) -> Vec<f32> {
             param.smoothed.reset(param.value());
         }
     }
-    let mut voices = Voices::new(SR);
+    for param in [
+        &params.hpf_cutoff,
+        &params.lpf_cutoff,
+        &params.saturation,
+        &params.room_amount,
+        &params.room_size,
+        &params.master_gain,
+    ] {
+        param.smoothed.reset(param.value());
+    }
+    let mut engine = Engine::new(SR);
     let step_s = 60.0 / groove.bpm as f64 / 4.0;
     let mut samples = Vec::new();
-    let next_frame = |voices: &mut Voices, samples: &mut Vec<f32>| {
-        samples.push(voices.next_frame(&params).iter().sum::<f32>() * HEADROOM);
+    let next_frame = |engine: &mut Engine, samples: &mut Vec<f32>| {
+        automate(&params, samples.len() as f32 / SR);
+        samples.push(engine.next_frame(&params).master[0] * HEADROOM);
     };
 
     for (b, bar) in groove.bars.iter().enumerate() {
@@ -284,18 +352,18 @@ fn render(groove: &Groove) -> Vec<f32> {
                     for &(knob, value) in row.knobs {
                         knobs[knob + 1].smoothed.reset(value);
                     }
-                    voices.trigger(row.voice, velocity);
+                    engine.trigger(row.voice, velocity);
                 }
             }
             // Step boundaries from the start, so the tempo never drifts.
             let end = ((b * 16 + step + 1) as f64 * step_s * SR as f64).round() as usize;
             while samples.len() < end {
-                next_frame(&mut voices, &mut samples);
+                next_frame(&mut engine, &mut samples);
             }
         }
     }
     for _ in 0..(TAIL_S * SR) as usize {
-        next_frame(&mut voices, &mut samples);
+        next_frame(&mut engine, &mut samples);
     }
     samples
 }
@@ -303,7 +371,7 @@ fn render(groove: &Groove) -> Vec<f32> {
 fn main() -> std::io::Result<()> {
     let dir = common::out_dir("patterns")?;
     for groove in GROOVES {
-        let samples = render(groove);
+        let samples = render(groove, |_, _| {});
         let peak = common::write_wav(&dir.join(format!("{}.wav", groove.name)), &samples)?;
         println!(
             "{:<26} {:>3} BPM  {} bars  peak {peak:+.1} dBFS",
@@ -312,6 +380,14 @@ fn main() -> std::io::Result<()> {
             groove.bars.len()
         );
     }
-    println!("\nWrote {} files to {}", GROOVES.len(), dir.display());
+    println!("\nWrote {} files to {}\n", GROOVES.len(), dir.display());
+
+    let dir = common::out_dir("fx")?;
+    for take in FX_TAKES {
+        let samples = render(&GROOVES[0], take.automate);
+        let peak = common::write_wav(&dir.join(format!("{}.wav", take.name)), &samples)?;
+        println!("{:<26} peak {peak:+.1} dBFS", take.name);
+    }
+    println!("\nWrote {} files to {}", FX_TAKES.len(), dir.display());
     Ok(())
 }

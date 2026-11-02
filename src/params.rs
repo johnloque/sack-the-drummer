@@ -36,13 +36,21 @@ fn level(voice: &str) -> FloatParam {
     .with_string_to_value(formatters::s2v_f32_gain_to_db())
 }
 
+fn fx_on_out(voice: &str) -> BoolParam {
+    BoolParam::new(format!("{voice} FX on Out"), false)
+}
+
+/// Range of the HPF and LPF cutoffs. At its end stop each filter is bypassed.
+pub const CUTOFF_MIN_HZ: f32 = 20.0;
+pub const CUTOFF_MAX_HZ: f32 = 20_000.0;
+
 fn cutoff(name: &str, default: f32) -> FloatParam {
     FloatParam::new(
         name,
         default,
         FloatRange::Skewed {
-            min: 20.0,
-            max: 20_000.0,
+            min: CUTOFF_MIN_HZ,
+            max: CUTOFF_MAX_HZ,
             factor: FloatRange::skew_factor(-2.0),
         },
     )
@@ -59,6 +67,10 @@ pub struct KickParams {
     /// Mix level of the voice on its own output and on the Master bus.
     #[id = "level"]
     pub level: FloatParam,
+    /// Also run the global FX on the voice's individual output (the Master
+    /// always gets them).
+    #[id = "fxout"]
+    pub fx_on_out: BoolParam,
     /// Sub-bass tail length, short punk thud to long rave 808 sub.
     #[id = "decay"]
     pub decay: FloatParam,
@@ -75,6 +87,10 @@ pub struct SnareParams {
     /// Mix level of the voice on its own output and on the Master bus.
     #[id = "level"]
     pub level: FloatParam,
+    /// Also run the global FX on the voice's individual output (the Master
+    /// always gets them).
+    #[id = "fxout"]
+    pub fx_on_out: BoolParam,
     /// Envelope length of both the oscillator snap and the noise tail.
     #[id = "decay"]
     pub decay: FloatParam,
@@ -91,6 +107,10 @@ pub struct HiHatParams {
     /// Mix level of the voice on its own output and on the Master bus.
     #[id = "level"]
     pub level: FloatParam,
+    /// Also run the global FX on the voice's individual output (the Master
+    /// always gets them).
+    #[id = "fxout"]
+    pub fx_on_out: BoolParam,
     /// Choked tick to long sizzling open hat (acts as the hat's decay).
     #[id = "opening"]
     pub opening: FloatParam,
@@ -107,6 +127,10 @@ pub struct HighTomParams {
     /// Mix level of the voice on its own output and on the Master bus.
     #[id = "level"]
     pub level: FloatParam,
+    /// Also run the global FX on the voice's individual output (the Master
+    /// always gets them).
+    #[id = "fxout"]
+    pub fx_on_out: BoolParam,
     /// Ring time of the resonant body.
     #[id = "decay"]
     pub decay: FloatParam,
@@ -123,6 +147,10 @@ pub struct LowTomParams {
     /// Mix level of the voice on its own output and on the Master bus.
     #[id = "level"]
     pub level: FloatParam,
+    /// Also run the global FX on the voice's individual output (the Master
+    /// always gets them).
+    #[id = "fxout"]
+    pub fx_on_out: BoolParam,
     /// Sub-frequency decay and room.
     #[id = "decay"]
     pub decay: FloatParam,
@@ -139,6 +167,10 @@ pub struct CrashParams {
     /// Mix level of the voice on its own output and on the Master bus.
     #[id = "level"]
     pub level: FloatParam,
+    /// Also run the global FX on the voice's individual output (the Master
+    /// always gets them).
+    #[id = "fxout"]
+    pub fx_on_out: BoolParam,
     /// Wash and fadeout length.
     #[id = "decay"]
     pub decay: FloatParam,
@@ -155,6 +187,10 @@ pub struct RideParams {
     /// Mix level of the voice on its own output and on the Master bus.
     #[id = "level"]
     pub level: FloatParam,
+    /// Also run the global FX on the voice's individual output (the Master
+    /// always gets them).
+    #[id = "fxout"]
+    pub fx_on_out: BoolParam,
     /// Ring and decay of the cymbal body.
     #[id = "decay"]
     pub decay: FloatParam,
@@ -171,6 +207,10 @@ pub struct TambourineParams {
     /// Mix level of the voice on its own output and on the Master bus.
     #[id = "level"]
     pub level: FloatParam,
+    /// Also run the global FX on the voice's individual output (the Master
+    /// always gets them).
+    #[id = "fxout"]
+    pub fx_on_out: BoolParam,
     /// Overall decay of the roll or hit.
     #[id = "decay"]
     pub decay: FloatParam,
@@ -217,6 +257,14 @@ pub struct SackParams {
     #[id = "saturation"]
     pub saturation: FloatParam,
 
+    /// Wet level of the room ambience.
+    #[id = "room"]
+    pub room_amount: FloatParam,
+
+    /// Rehearsal room to large live room.
+    #[id = "roomsize"]
+    pub room_size: FloatParam,
+
     /// Final master output gain, applied after saturation.
     #[id = "master"]
     pub master_gain: FloatParam,
@@ -246,18 +294,21 @@ impl Default for SackParams {
         Self {
             kick: KickParams {
                 level: level("Kick"),
+                fx_on_out: fx_on_out("Kick"),
                 decay: percent("Kick Decay", 0.2),
                 drive: percent("Kick Drive", 0.0),
                 detonate: percent("Kick Detonate", 0.0),
             },
             snare: SnareParams {
                 level: level("Snare"),
+                fx_on_out: fx_on_out("Snare"),
                 decay: percent("Snare Decay", 0.3),
                 garageness: percent("Snare Garageness", 0.0),
                 slag: percent("Snare Slag/Shrapnel", 0.0),
             },
             hihat: HiHatParams {
                 level: level("Hi-Hat"),
+                fx_on_out: fx_on_out("Hi-Hat"),
                 opening: percent("Hi-Hat Opening", 0.2),
                 pitch: FloatParam::new(
                     "Hi-Hat Pitch/Choke",
@@ -274,38 +325,45 @@ impl Default for SackParams {
             },
             high_tom: HighTomParams {
                 level: level("High Tom"),
+                fx_on_out: fx_on_out("High Tom"),
                 decay: percent("High Tom Decay", 0.4),
                 tension: percent("High Tom Tension", 0.5),
                 dislocate: percent("High Tom Dislocate", 0.0),
             },
             low_tom: LowTomParams {
                 level: level("Low Tom"),
+                fx_on_out: fx_on_out("Low Tom"),
                 decay: percent("Low Tom Decay", 0.5),
                 tension: percent("Low Tom Tension", 0.5),
                 sub_mutate: percent("Low Tom Sub-Mutate", 0.0),
             },
             crash: CrashParams {
                 level: level("Crash"),
+                fx_on_out: fx_on_out("Crash"),
                 decay: percent("Crash Decay", 0.5),
                 abrasiveness: percent("Crash Abrasiveness", 0.0),
                 grit_buffer: percent("Crash Grit-Buffer", 0.0),
             },
             ride: RideParams {
                 level: level("Ride"),
+                fx_on_out: fx_on_out("Ride"),
                 decay: percent("Ride Decay", 0.5),
                 dirt: percent("Ride Dirt", 0.2),
                 chop: percent("Ride Chop/Gating", 0.0),
             },
             tambourine: TambourineParams {
                 level: level("Tambourine"),
+                fx_on_out: fx_on_out("Tambourine"),
                 decay: percent("Tambourine Decay", 0.3),
                 jangle: percent("Tambourine Jangle/Density", 0.3),
                 rattle_rust: percent("Tambourine Rattle-Rust", 0.0),
             },
 
-            hpf_cutoff: cutoff("HPF Cutoff", 20.0),
-            lpf_cutoff: cutoff("LPF Cutoff", 20_000.0),
+            hpf_cutoff: cutoff("HPF Cutoff", CUTOFF_MIN_HZ),
+            lpf_cutoff: cutoff("LPF Cutoff", CUTOFF_MAX_HZ),
             saturation: percent("Saturation", 0.0),
+            room_amount: percent("Room Amount", 0.15),
+            room_size: percent("Room Size", 0.3),
             master_gain: FloatParam::new(
                 "Master Gain",
                 util::db_to_gain(0.0),
@@ -329,13 +387,30 @@ impl Default for SackParams {
     }
 }
 
+impl SackParams {
+    /// Whether the global FX also run on this voice's individual output.
+    pub fn fx_on_out(&self, voice: usize) -> bool {
+        [
+            &self.kick.fx_on_out,
+            &self.snare.fx_on_out,
+            &self.hihat.fx_on_out,
+            &self.high_tom.fx_on_out,
+            &self.low_tom.fx_on_out,
+            &self.crash.fx_on_out,
+            &self.ride.fx_on_out,
+            &self.tambourine.fx_on_out,
+        ][voice]
+            .value()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use std::collections::HashSet;
 
     #[test]
-    fn level_plus_three_params_per_voice_and_unique_ids() {
+    fn level_three_params_and_fx_toggle_per_voice_and_unique_ids() {
         let params = SackParams::default();
         let map = params.param_map();
         let ids: HashSet<_> = map.iter().map(|(id, _, _)| id.as_str()).collect();
@@ -343,8 +418,9 @@ mod tests {
 
         for prefix in ["kick", "snare", "hihat", "htom", "ltom", "crash", "ride", "tamb"] {
             let count = ids.iter().filter(|id| id.starts_with(&format!("{prefix}_"))).count();
-            assert_eq!(count, 4, "{prefix} should expose Level + 3 parameters");
+            assert_eq!(count, 5, "{prefix} should expose Level + 3 parameters + FX on Out");
             assert!(ids.contains(format!("{prefix}_level").as_str()));
+            assert!(ids.contains(format!("{prefix}_fxout").as_str()));
         }
     }
 }

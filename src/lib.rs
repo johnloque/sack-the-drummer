@@ -3,13 +3,15 @@ use std::ops::Range;
 use std::sync::atomic::{AtomicI8, Ordering};
 use std::sync::Arc;
 
+pub mod engine;
+pub mod fx;
 pub mod params;
 pub mod sequencer;
 pub mod voices;
 
 use params::SackParams;
 use sequencer::{pattern_for_note, pattern_step, StepClock, NUM_STEPS};
-use voices::Voices;
+use engine::Engine;
 
 /// Number of drum voices. Each voice gets its own stereo aux output.
 pub const NUM_VOICES: usize = 8;
@@ -34,7 +36,7 @@ pub struct SackTheDrummer {
     params: Arc<SackParams>,
     sample_rate: f32,
     clock: StepClock,
-    voices: Voices,
+    engine: Engine,
     /// Pattern step currently playing (0..16), or -1 when the transport is stopped.
     /// Written by the audio thread, read by the GUI playhead in Phase 4.
     playhead: Arc<AtomicI8>,
@@ -46,7 +48,7 @@ impl Default for SackTheDrummer {
             params: Arc::new(SackParams::default()),
             sample_rate: 44_100.0,
             clock: StepClock::default(),
-            voices: Voices::new(44_100.0),
+            engine: Engine::new(44_100.0),
             playhead: Arc::new(AtomicI8::new(-1)),
         }
     }
@@ -94,13 +96,13 @@ impl Plugin for SackTheDrummer {
         _context: &mut impl InitContext<Self>,
     ) -> bool {
         self.sample_rate = buffer_config.sample_rate;
-        self.voices.set_sample_rate(self.sample_rate);
+        self.engine.set_sample_rate(self.sample_rate);
         true
     }
 
     fn reset(&mut self) {
         self.clock.reset();
-        self.voices.reset();
+        self.engine.reset();
         self.playhead.store(-1, Ordering::Relaxed);
     }
 
@@ -180,27 +182,24 @@ impl SackTheDrummer {
         };
         for voice in 0..NUM_VOICES {
             if bank.is_step_on(pattern, voice, step) {
-                self.voices.trigger(voice, velocity);
+                self.engine.trigger(voice, velocity);
             }
         }
     }
 
-    /// Writes each voice (mono, duplicated to L/R) to its own output and sums
-    /// all voices into the Master. Overwrites the range, since host buffers are
-    /// not guaranteed to be zeroed.
+    /// Writes every output bus over the range: host buffers are not guaranteed to
+    /// be zeroed.
     fn render(&mut self, buffer: &mut Buffer, aux: &mut AuxiliaryBuffers, range: Range<usize>) {
         let master = buffer.as_slice();
         for i in range {
-            let frame = self.voices.next_frame(&self.params);
-            let mut mix = 0.0;
-            for (voice_bus, &sample) in aux.outputs.iter_mut().zip(&frame) {
-                for channel in voice_bus.as_slice() {
+            let frame = self.engine.next_frame(&self.params);
+            for (voice_bus, out) in aux.outputs.iter_mut().zip(&frame.outs) {
+                for (channel, &sample) in voice_bus.as_slice().iter_mut().zip(out) {
                     channel[i] = sample;
                 }
-                mix += sample;
             }
-            for channel in master.iter_mut() {
-                channel[i] = mix;
+            for (channel, &sample) in master.iter_mut().zip(&frame.master) {
+                channel[i] = sample;
             }
         }
     }
