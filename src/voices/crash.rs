@@ -1,12 +1,82 @@
-//! Crash: a chaotic FM cluster and white noise, both grainy, shaped by two
-//! groups of broad metallic formants. The low group (body) peaks right on the
-//! hit and falls; the high group (wash) blooms by ~13 dB over the first ~100 ms
-//! then fades slowly. `Abrasiveness` adds bit-crushing (relative to the
-//! envelope), asymmetrical clipping and high-frequency bite; `Grit-Buffer`
+//! Crash: at `Abrasiveness` 0, a bank of 128 inharmonic metal modes, about
+//! four per critical band of the ear so they fuse into a shimmering wash
+//! instead of notes, over a little formant-shaped noise. Each mode rings only
+//! briefly (lines a few Hz wide, like the countless coupled modes of a real
+//! cymbal, not the pure lines of a bell): the stick strikes them all, then a
+//! noise excitation keeps feeding each one with its own decay. The highs are
+//! there from the hit; only the 1.5-4 kHz modes bloom (~+10 dB over ~150 ms),
+//! and the low modes die out fast.
+//!
+//! Turning `Abrasiveness` up crossfades the modes into a chaotic FM cluster, both
+//! grainy, through two groups of broad metallic formants: the low group (body)
+//! peaks right on the hit and falls; the high group (wash) blooms by ~13 dB over
+//! the first ~100 ms then fades slowly. It also adds bit-crushing (relative to
+//! the envelope), asymmetrical clipping and high-frequency bite. `Grit-Buffer`
 //! freezes micro-windows of the crash and loops them erratically.
 
 use super::cymbal::{FmCluster, Grain};
-use super::{asym_tanh, BandPass, DcBlocker, Noise, Stick};
+use super::{asym_tanh, BandPass, DcBlocker, HighPass, Noise, Resonator, Stick};
+
+// ---- Modes (clean metal) -------------------------------------------------------------
+
+/// Number of modes, spread evenly on the ERB scale (equal critical bandwidths of
+/// the ear) between these frequencies, each jittered by up to `MODE_JITTER` of
+/// the spacing.
+const MODE_COUNT: usize = 128;
+const MODE_RANGE_HZ: (f32, f32) = (400.0, 14_000.0);
+const MODE_JITTER: f32 = 0.4;
+/// Mode gain (dB) along the spectrum, interpolated in log frequency, plus up to
+/// `MODE_GAIN_SPREAD_DB` of random spread (acoustic reference: -40 / -20 dB at
+/// 60-150 / 150-400 Hz, loud 400 Hz-1 kHz on the hit, flat 1.6-10 kHz, then falling).
+const MODE_GAIN_DB: [(f32, f32); 7] = [
+    (400.0, -14.0),
+    (700.0, -7.0),
+    (1_200.0, -14.0),
+    (2_500.0, -2.0),
+    (4_000.0, 0.0),
+    (9_000.0, -6.0),
+    (14_000.0, -13.0),
+];
+const MODE_GAIN_SPREAD_DB: f32 = 6.0;
+/// Ring time of each mode, which sets the width of its line (1 / (pi * tau) Hz):
+/// this at 1 kHz, shorter higher up (`(1 kHz / f)^MODE_RING_SLOPE`). Damping grows
+/// with frequency on real metal, and wider lines keep the sparse high modes from
+/// standing out as whistles.
+const MODE_RING_S: f32 = 0.06;
+const MODE_RING_SLOPE: f32 = 0.9;
+/// Decay of each mode's excitation relative to the `Decay` time, along the
+/// spectrum (reference: the 400 Hz-1 kHz hit fades within ~100 ms, 1.5-10 kHz
+/// holds), plus a random factor within +/-
+/// `MODE_TAU_SPREAD`.
+const MODE_TAU_RATIO: [(f32, f32); 7] = [
+    (400.0, 0.1),
+    (700.0, 0.3),
+    (1_500.0, 1.0),
+    (3_000.0, 1.2),
+    (6_000.0, 1.0),
+    (9_000.0, 1.0),
+    (14_000.0, 0.7),
+];
+const MODE_TAU_SPREAD: f32 = 0.3;
+/// Bloom: how far under its final level each mode starts, peaking at 2.5 kHz
+/// (reference: that band rises ~10 dB between the hit and 100-250 ms).
+const MODE_BLOOM: [(f32, f32); 5] = [
+    (1_200.0, 0.0),
+    (1_800.0, 0.5),
+    (2_500.0, 0.85),
+    (4_500.0, 0.5),
+    (7_000.0, 0.0),
+];
+/// The stick's strike: a short noise burst, so every mode starts with its own
+/// random phase and strength, then the sustained excitation.
+const STRIKE_TAU_S: f32 = 0.0003;
+const STRIKE_LEVEL: f32 = 5.0;
+/// Each resonator leaks a little low end; summed over 128 modes it would fill
+/// the 60-400 Hz band (reference: -40 / -20 dB). Two one-pole high-passes.
+const MODE_HP_HZ: f32 = 350.0;
+const MODE_LEVEL: f32 = 0.009;
+/// Formant noise under the modes at Abrasiveness 0, filling between them.
+const CLEAN_NOISE_LEVEL: f32 = 0.3;
 
 // ---- Metal source ------------------------------------------------------------------
 
@@ -112,6 +182,20 @@ pub struct Crash {
     bloom: f32,
     body_fast: f32,
     body_lp: [f32; 2],
+    strike: f32,
+    strike_coef: f32,
+    /// Decay setting the mode coefficients were computed for.
+    mode_decay: f32,
+
+    modes: [Resonator; MODE_COUNT],
+    mode_hz: [f32; MODE_COUNT],
+    mode_gain: [f32; MODE_COUNT],
+    mode_tau_ratio: [f32; MODE_COUNT],
+    mode_ring: [f32; MODE_COUNT],
+    mode_env: [f32; MODE_COUNT],
+    mode_env_coef: [f32; MODE_COUNT],
+    mode_bloom: [f32; MODE_COUNT],
+    mode_hp: [HighPass; 2],
 
     cluster: FmCluster,
     noise: Noise,
@@ -151,6 +235,18 @@ impl Crash {
             bloom: 0.0,
             body_fast: 0.0,
             body_lp: [0.0; 2],
+            strike: 0.0,
+            strike_coef: 0.0,
+            mode_decay: f32::NAN,
+            modes: std::array::from_fn(|_| Resonator::default()),
+            mode_hz: [0.0; MODE_COUNT],
+            mode_gain: [0.0; MODE_COUNT],
+            mode_tau_ratio: [0.0; MODE_COUNT],
+            mode_ring: [MODE_RING_S; MODE_COUNT],
+            mode_env: [0.0; MODE_COUNT],
+            mode_env_coef: [1.0; MODE_COUNT],
+            mode_bloom: [0.0; MODE_COUNT],
+            mode_hp: Default::default(),
             cluster: FmCluster::new(0x6372_7368),
             noise: Noise::new(0x6e6f_6973),
             grain: Grain::new(GRAIN_RATE_HZ, GRAIN_TAU_S, 0x6772_6169),
@@ -168,8 +264,30 @@ impl Crash {
             grit_fade: 1,
             out_level: 0.0,
         };
+        crash.lay_out_modes();
         crash.set_sample_rate(sample_rate);
         crash
+    }
+
+    /// Picks the modes once: same seed, same cymbal.
+    fn lay_out_modes(&mut self) {
+        let mut rng = Noise::new(0x6d6f_6465);
+        let (lo, hi) = (erb_number(MODE_RANGE_HZ.0), erb_number(MODE_RANGE_HZ.1));
+        let step = (hi - lo) / MODE_COUNT as f32;
+        for k in 0..MODE_COUNT {
+            let erb = lo + step * (k as f32 + 0.5 + MODE_JITTER * rng.next_sample());
+            let hz = erb_to_hz(erb);
+            self.mode_hz[k] = hz;
+            let db = interp_log(&MODE_GAIN_DB, hz) + 0.5 * MODE_GAIN_SPREAD_DB * rng.next_sample();
+            let ring = MODE_RING_S * (1_000.0 / hz).powf(MODE_RING_SLOPE);
+            self.mode_ring[k] = ring;
+            // Driven by noise, a resonator's level grows as sqrt(ring time): even
+            // that out so the gain table alone shapes the spectrum.
+            self.mode_gain[k] = 10f32.powf(db / 20.0) * (MODE_RING_S / ring).sqrt();
+            self.mode_tau_ratio[k] =
+                interp_log(&MODE_TAU_RATIO, hz) * (1.0 + MODE_TAU_SPREAD * rng.next_sample());
+            self.mode_bloom[k] = interp_log(&MODE_BLOOM, hz);
+        }
     }
 
     pub fn set_sample_rate(&mut self, sample_rate: f32) {
@@ -177,6 +295,14 @@ impl Crash {
         self.attack_step = 1.0 / (ATTACK_S * sample_rate);
         self.bloom_coef = decay_coef(BLOOM_TAU_S, sample_rate);
         self.body_lp_a = 1.0 - (-std::f32::consts::TAU * BODY_LP_HZ / sample_rate).exp();
+        self.strike_coef = decay_coef(STRIKE_TAU_S, sample_rate);
+        self.mode_decay = f32::NAN;
+        for hp in self.mode_hp.iter_mut() {
+            hp.set(MODE_HP_HZ, sample_rate);
+        }
+        for k in 0..MODE_COUNT {
+            self.modes[k].set(self.mode_hz[k], self.mode_ring[k], sample_rate);
+        }
         self.cluster.set(CLUSTER_HZ, CLUSTER_DRIFT_HZ, sample_rate);
         self.grain.set_sample_rate(sample_rate);
         self.stick.set_sample_rate(sample_rate);
@@ -196,6 +322,10 @@ impl Crash {
         self.wash_env = 0.0;
         self.body_fast = 0.0;
         self.body_lp = [0.0; 2];
+        self.strike = 0.0;
+        self.modes.iter_mut().for_each(Resonator::reset);
+        self.mode_env = [0.0; MODE_COUNT];
+        self.mode_hp.iter_mut().for_each(HighPass::reset);
         self.cluster.reset();
         self.stick.reset();
         self.body.iter_mut().for_each(BandPass::reset);
@@ -217,6 +347,8 @@ impl Crash {
         self.wash_env = 1.0;
         self.bloom = 1.0;
         self.body_fast = 1.0;
+        self.strike = 1.0;
+        self.mode_env = [1.0; MODE_COUNT];
         self.stick.strike(velocity, self.sample_rate);
         self.control_counter = 0;
     }
@@ -234,13 +366,26 @@ impl Crash {
             let fast = (decay_s * BODY_FAST_RATIO).clamp(BODY_FAST_TAU_S.0, BODY_FAST_TAU_S.1);
             self.body_fast_coef = decay_coef(fast, sr);
             self.crush_levels = (BITS.0 + (BITS.1 - BITS.0) * a).exp2() * 0.5;
+            // 128 exponentials: only when the knob moves.
+            if (decay - self.mode_decay).abs() > 1e-3 || self.mode_decay.is_nan() {
+                self.mode_decay = decay;
+                for (coef, &ratio) in self.mode_env_coef.iter_mut().zip(&self.mode_tau_ratio) {
+                    *coef = decay_coef(decay_s * ratio, sr);
+                }
+            }
         }
         self.control_counter = (self.control_counter + 1) % CONTROL_PERIOD;
 
         // ---- Metal source ------------------------------------------------------
         let white = self.noise.next_sample();
-        let metal = (self.cluster.next_sample(CLUSTER_INDEX, CLUSTER_DRIFT) * CLUSTER_MIX
-            + white * NOISE_MIX)
+        // Abrasiveness crossfades the clean modes into the FM cluster.
+        let fm = a;
+        let cluster = if fm > 0.0 {
+            self.cluster.next_sample(CLUSTER_INDEX, CLUSTER_DRIFT) * CLUSTER_MIX * fm
+        } else {
+            0.0
+        };
+        let metal = (cluster + white * NOISE_MIX)
             * self.grain.next_gain(GRAIN_MAX_DEPTH * a * a);
 
         let mut body = 0.0;
@@ -263,14 +408,37 @@ impl Crash {
         // ---- Envelopes -------------------------------------------------------------
         self.ramp = (self.ramp + self.attack_step).min(1.0);
         let level = self.ramp * self.velocity;
-        let wash_amp = self.wash_env * (1.0 - (1.0 - WASH_START) * self.bloom);
+        // The formant wash only blooms with the FM cluster: clean highs are there at once.
+        let wash_amp = self.wash_env * (1.0 - (1.0 - WASH_START) * self.bloom * fm);
         let body_amp = self.wash_env * BODY_SUSTAIN + self.body_fast * (1.0 - BODY_SUSTAIN);
         self.wash_env *= self.wash_coef;
         self.bloom *= self.bloom_coef;
         self.body_fast *= self.body_fast_coef;
 
+        // ---- Modes ------------------------------------------------------------------
+        let modal = if fm < 1.0 {
+            let hit = self.strike * STRIKE_LEVEL;
+            let mut sum = 0.0;
+            for k in 0..MODE_COUNT {
+                // Blooming modes start under their final level and rise as `bloom` falls.
+                let bloom = 1.0 - self.mode_bloom[k] * self.bloom;
+                let drive = (hit + self.mode_env[k]) * bloom;
+                sum += self.modes[k].process(white * drive * self.mode_gain[k]);
+                self.mode_env[k] *= self.mode_env_coef[k];
+            }
+            let sum = self.mode_hp.iter_mut().fold(sum, |x, hp| hp.process(x));
+            sum * self.velocity * MODE_LEVEL * (1.0 - fm)
+        } else {
+            0.0
+        };
+        self.strike *= self.strike_coef;
+
+        let noise_level = CLEAN_NOISE_LEVEL + (1.0 - CLEAN_NOISE_LEVEL) * fm;
         let stick = self.stick.process(white) * STICK_LEVEL;
-        let mut out = ((body * body_amp * BODY_GAIN + wash * wash_amp * WASH_GAIN) * level
+        let mut out = ((body * body_amp * BODY_GAIN + wash * wash_amp * WASH_GAIN)
+            * level
+            * noise_level
+            + modal
             + stick * self.velocity)
             * MIX_GAIN;
 
@@ -295,7 +463,12 @@ impl Crash {
 
         let out = out * OUTPUT_GAIN;
         self.out_level = out.abs().max(self.out_level * 0.999);
-        if self.wash_env < SILENCE && !self.stick.in_contact() && self.grit_passes == 0 {
+        // The longest modes outlast the wash envelope: wait for the output too.
+        if self.wash_env < SILENCE
+            && self.out_level < SILENCE
+            && !self.stick.in_contact()
+            && self.grit_passes == 0
+        {
             self.active = false;
         }
         out
@@ -343,6 +516,32 @@ impl Crash {
         // Crossfade with the live crash at the window edges.
         input + (looped - input) * edge
     }
+}
+
+/// ERB number (Glasberg & Moore): how many critical bands lie below `hz`.
+fn erb_number(hz: f32) -> f32 {
+    21.4 * (4.37 * hz / 1000.0 + 1.0).log10()
+}
+
+fn erb_to_hz(erb: f32) -> f32 {
+    (10f32.powf(erb / 21.4) - 1.0) * 1000.0 / 4.37
+}
+
+/// Piecewise-linear in log frequency through `(Hz, value)` points, held flat
+/// outside them.
+fn interp_log(points: &[(f32, f32)], hz: f32) -> f32 {
+    let first = points[0];
+    let last = points[points.len() - 1];
+    if hz <= first.0 {
+        return first.1;
+    }
+    if hz >= last.0 {
+        return last.1;
+    }
+    let i = points.iter().position(|p| p.0 > hz).unwrap_or(points.len() - 1);
+    let (a, b) = (points[i - 1], points[i]);
+    let t = (hz / a.0).ln() / (b.0 / a.0).ln();
+    a.1 + (b.1 - a.1) * t
 }
 
 /// Exponential knob mapping between `range.0` and `range.1`.
@@ -407,7 +606,10 @@ mod tests {
             crash.trigger(1.0);
             rms(&render(&mut crash, 2 * SR as usize, decay, 0.0, 0.0)[SR as usize..])
         };
-        assert!(tail(1.0) > 10.0 * tail(0.3));
+        // The modes with the longest excitation (up to 1.3x the Decay time) narrow
+        // the gap a little.
+        let (long, short) = (tail(1.0), tail(0.3));
+        assert!(long > 5.0 * short, "{long} vs {short}");
     }
 
     #[test]

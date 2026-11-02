@@ -12,16 +12,16 @@ use sack_the_drummer::voices::crash::Crash;
 
 /// (file name, decay, abrasiveness, grit-buffer, quarter notes)
 const PRESETS: &[(&str, f32, f32, f32, bool)] = &[
-    ("01_default", 0.6, 0.2, 0.0, false),
-    ("02_short", 0.2, 0.2, 0.0, false),
-    ("03_long", 0.9, 0.2, 0.0, false),
-    ("04_clean", 0.6, 0.0, 0.0, false),
-    ("05_abrasive_half", 0.6, 0.5, 0.0, false),
-    ("06_abrasive_max", 0.6, 1.0, 0.0, false),
-    ("07_grit_half", 0.6, 0.2, 0.5, false),
-    ("08_grit_max", 0.6, 0.2, 1.0, false),
+    ("01_default", 0.5, 0.0, 0.0, false),
+    ("02_short", 0.2, 0.0, 0.0, false),
+    ("03_long", 0.9, 0.0, 0.0, false),
+    ("04_abrasive_light", 0.5, 0.2, 0.0, false),
+    ("05_abrasive_half", 0.5, 0.5, 0.0, false),
+    ("06_abrasive_max", 0.5, 1.0, 0.0, false),
+    ("07_grit_half", 0.5, 0.0, 0.5, false),
+    ("08_grit_max", 0.5, 0.0, 1.0, false),
     ("09_broken_sampler", 0.7, 0.8, 0.8, false),
-    ("10_default_quarters", 0.6, 0.2, 0.0, true),
+    ("10_default_quarters", 0.5, 0.0, 0.0, true),
 ];
 
 fn main() -> std::io::Result<()> {

@@ -286,8 +286,8 @@ impl Default for SackParams {
             },
             crash: CrashParams {
                 level: level("Crash"),
-                decay: percent("Crash Decay", 0.6),
-                abrasiveness: percent("Crash Abrasiveness", 0.2),
+                decay: percent("Crash Decay", 0.5),
+                abrasiveness: percent("Crash Abrasiveness", 0.0),
                 grit_buffer: percent("Crash Grit-Buffer", 0.0),
             },
             ride: RideParams {
