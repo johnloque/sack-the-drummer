@@ -2,7 +2,7 @@
 //!
 //! `cargo run --release --example render_snare` writes mono 48 kHz 16-bit WAV files to
 //! `target/renders/snare/`: 4 quarter-note hits at 140 BPM (accent on the first),
-//! then the last hit rings out.
+//! then the last hit rings out. `00_single` is one hit at the defaults.
 
 mod common;
 
@@ -23,6 +23,13 @@ const PRESETS: &[(&str, f32, f32, f32)] = &[
 
 fn main() -> std::io::Result<()> {
     let out_dir = common::out_dir("snare")?;
+    let snare = std::cell::RefCell::new(Snare::new(common::SAMPLE_RATE as f32));
+    let samples = common::render_single(
+        1.0,
+        |velocity| snare.borrow_mut().trigger(velocity),
+        || snare.borrow_mut().next_sample(0.3, 0.0, 0.0),
+    );
+    common::write_wav(&out_dir.join("00_single.wav"), &samples)?;
     for &(name, decay, garage, slag) in PRESETS {
         let snare = std::cell::RefCell::new(Snare::new(common::SAMPLE_RATE as f32));
         let samples = common::render_hits(

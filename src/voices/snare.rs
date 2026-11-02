@@ -1,6 +1,6 @@
 //! Snare: one stick excitation drives a short burst of pitch-dropping membrane
-//! modes and a saturated feedback delay network, while a modelled stick contact
-//! gives the "tock". The body
+//! modes (one clear note at Garageness 0) and a saturated feedback delay network,
+//! while a modelled stick contact gives the "tock" and a broadband crack. The body
 //! is a "shell push" of band-passed noise that swells and holds ~30 ms (weight
 //! without a note), plus the short network. Wires are amplitude-modulated by the
 //! head's motion, which fuses them with it. `Garageness` slows the network down
@@ -9,56 +9,65 @@
 
 use std::f32::consts::TAU;
 
-use super::{asym_tanh, BandPass, DcBlocker, Noise, Resonator, Stick};
+use super::{asym_tanh, BandPass, DcBlocker, HighPass, Noise, Resonator, Stick};
 
 // ---- Stick excitation ------------------------------------------------------
 
 const EXCITE_ATTACK_S: f32 = 0.0003;
 const EXCITE_TAU_S: f32 = 0.0015;
-/// Wood-on-head "tock" of the shared stick contact.
+/// Wood-on-head "tock" of the shared stick contact, half as loud at Garageness 0
+/// where the crack carries the attack.
 const STICK_TOCK_HZ: f32 = 3_000.0;
 const STICK_LEVEL: f32 = 0.4;
+const CLEAN_STICK_LEVEL: f32 = 0.2;
+/// Crack at Garageness 0: the stick's impact on a tight head is broadband, nearly
+/// flat from 200 Hz to 8 kHz over the first 3 ms (reference), not a focused tock.
+const CRACK_HP_HZ: f32 = 200.0;
+const CRACK_TAU_S: f32 = 0.002;
+const CRACK_LEVEL: f32 = 0.6;
 /// Snap: the head's mid-range slap right after the hit, longer than the stick.
 const SNAP_HZ: f32 = 1_500.0;
 const SNAP_Q: f32 = 0.7;
 const SNAP_TAU_S: f32 = 0.025;
-const SNAP_LEVEL: f32 = 0.12;
+const SNAP_LEVEL: f32 = 0.5;
 
 // ---- Head (membrane modes) -------------------------------------------------
 
 /// Head tuning at full Garageness (constant pitch for the can)...
 const HEAD_HZ: f32 = 200.0;
 /// ...and at Garageness 0: lower, with the pitch drop of a real head relaxing
-/// after the hit (TR-707 reference: 164 -> 141 Hz). A fixed, higher pitch
-/// sounds like a bongo.
-const BODY_HEAD_START_HZ: f32 = 165.0;
-const BODY_HEAD_END_HZ: f32 = 141.0;
-const BODY_HEAD_BEND_TAU_S: f32 = 0.020;
+/// after the hit (acoustic reference: 161 -> 146 Hz over ~50 ms). A fixed, higher
+/// pitch sounds like a bongo.
+const BODY_HEAD_START_HZ: f32 = 172.0;
+const BODY_HEAD_END_HZ: f32 = 146.0;
+const BODY_HEAD_BEND_TAU_S: f32 = 0.030;
 /// Shell air mode below the circular membrane modes (Bessel zeros) of a 14" head.
 const HEAD_RATIOS: [f32; 7] = [0.66, 1.0, 1.59, 2.14, 2.30, 2.65, 2.92];
+/// Mode gains at Garageness 0: one clear note, with weaker overtones near 1.55x
+/// and 2.45x (acoustic reference: -16 and -18 dB)...
+const HEAD_GAINS_CLEAN: [f32; 7] = [0.0, 1.0, 0.3, 0.05, 0.2, 0.2, 0.05];
+/// ...and at full Garageness, where a dense cluster feeds the can.
 const HEAD_GAINS: [f32; 7] = [0.22, 1.0, 0.7, 0.5, 0.45, 0.35, 0.3];
 /// Ring time of each mode relative to the head's: higher modes die out faster.
 const HEAD_DECAY_RATIOS: [f32; 7] = [0.8, 1.0, 0.6, 0.5, 0.45, 0.4, 0.35];
-const HEAD_LEVEL: f32 = 0.035;
+const HEAD_LEVEL: f32 = 0.15;
 /// Head ring time range mapped by `Decay`. Kept short: pure modes ringing for
-/// ~300 ms are heard as notes, i.e. a tom. The shell push carries the body instead.
-const HEAD_DECAY_S: (f32, f32) = (0.012, 0.050);
+/// ~300 ms are heard as notes, i.e. a tom (acoustic reference: ~30 ms).
+const HEAD_DECAY_S: (f32, f32) = (0.025, 0.100);
 
 // ---- Wires -------------------------------------------------------------------
 
-const WIRES_DECAY_S: (f32, f32) = (0.030, 0.500);
-/// The bottom head only answers once the air has crossed the shell, and the
-/// wires need a few bounces to buzz: a slow rise leaves the stick audible
-/// (reference: wires peak 20-30 ms after the hit).
-const WIRES_ATTACK_S: f32 = 0.008;
-/// Rattle centred where the reference wires live (2.5 - 6 kHz, ~12 dB under the
-/// body), plus a little air.
-const WIRES_HZ: f32 = 3_500.0;
-const WIRES_Q: f32 = 0.8;
-const WIRES_BUMP_HZ: f32 = 7_000.0;
-const WIRES_BUMP_Q: f32 = 0.8;
-const WIRES_BUMP_MIX: f32 = 0.1;
-const WIRES_LEVEL: f32 = 0.33;
+/// Dry by default: the acoustic reference has no tail, its wires are 20 dB down
+/// ~100 ms after the hit.
+const WIRES_DECAY_S: (f32, f32) = (0.020, 0.500);
+/// Tight wires answer at once (acoustic reference: already -14 to -20 dB in
+/// 2.5-10 kHz within 3-10 ms).
+const WIRES_ATTACK_S: f32 = 0.001;
+/// Rattle peaking at 5-8 kHz like the acoustic reference, falling off above
+/// (-19 dB at 16 kHz).
+const WIRES_HZ: f32 = 5_000.0;
+const WIRES_Q: f32 = 1.6;
+const WIRES_LEVEL: f32 = 0.25;
 /// Wire noise gated by the head's motion. The follower is fast enough to keep the
 /// head's ~400 Hz rectified ripple, which is what fuses wires and body.
 const BUZZ_LEVEL: f32 = 0.30;
@@ -105,12 +114,13 @@ const CAN_HEAD_DRIVE: f32 = 0.3;
 const SHELL_PUSH_HZ: f32 = 220.0;
 const SHELL_PUSH_Q: f32 = 0.7;
 const SHELL_PUSH_ATTACK_S: f32 = 0.005;
-const SHELL_PUSH_DECAY_S: (f32, f32) = (0.015, 0.100);
-const SHELL_PUSH_LEVEL: f32 = 11.0;
+const SHELL_PUSH_DECAY_S: (f32, f32) = (0.020, 0.100);
+const SHELL_PUSH_LEVEL: f32 = 4.0;
 /// Network output level at Garageness 0 (body) and 1 (can), gliding geometrically.
 /// At Garageness 0 the network is fed only by the darkened stick, hence the
-/// higher gain.
-const BODY_LEVEL: f32 = 10.0;
+/// higher gain; kept low there so the head's note, not the network's modes, is
+/// heard (acoustic reference: one tonal peak).
+const BODY_LEVEL: f32 = 2.5;
 const CAN_LEVEL: f32 = 2.0;
 /// Rattle: broadband noise gated by the can's motion, so the whole spectrum
 /// fades together (reference: 240-550 ms to -20 dB in every band).
@@ -153,7 +163,7 @@ const SILENCE: f32 = 1e-4;
 /// Exposed so the layers can be rendered and judged on their own.
 #[derive(Debug, Default, Clone, Copy)]
 pub struct Layers {
-    /// Stick contact click and "tock".
+    /// Stick contact click and "tock", plus the broadband crack.
     pub stick: f32,
     /// Mid-range head slap right after the hit.
     pub snap: f32,
@@ -171,6 +181,7 @@ pub struct Snare {
     sample_rate: f32,
     excite_coef: f32,
     excite_attack_step: f32,
+    crack_coef: f32,
     snap_coef: f32,
     push_attack_step: f32,
     push_coef: f32,
@@ -190,6 +201,7 @@ pub struct Snare {
     velocity: f32,
     excite_ramp: f32,
     excite_env: f32,
+    crack_env: f32,
     snap_env: f32,
     push_ramp: f32,
     push_env: f32,
@@ -223,8 +235,12 @@ pub struct Snare {
     tail_level: f32,
 
     noise: Noise,
+    /// The crack's own noise: on the shared one it would cancel the other layers
+    /// at some frequencies.
+    crack_noise: Noise,
     rng: Noise,
     stick: Stick,
+    crack_filter: HighPass,
     snap_filter: BandPass,
     /// Two band-passes in series: -12 dB/octave, so the push stays out of the
     /// scooped mids.
@@ -232,7 +248,6 @@ pub struct Snare {
     push_filter2: BandPass,
     rattle_filter: BandPass,
     wires_filter: BandPass,
-    wires_bump: BandPass,
     dc: DcBlocker,
 }
 
@@ -242,6 +257,7 @@ impl Snare {
             sample_rate,
             excite_coef: 0.0,
             excite_attack_step: 0.0,
+            crack_coef: 0.0,
             snap_coef: 0.0,
             push_attack_step: 0.0,
             push_coef: 0.0,
@@ -259,6 +275,7 @@ impl Snare {
             velocity: 0.0,
             excite_ramp: 0.0,
             excite_env: 0.0,
+            crack_env: 0.0,
             snap_env: 0.0,
             push_ramp: 0.0,
             push_env: 0.0,
@@ -286,14 +303,15 @@ impl Snare {
             damp_state: 0.0,
             tail_level: 0.0,
             noise: Noise::new(0x736e_6172),
+            crack_noise: Noise::new(0x6372_636b),
             rng: Noise::new(0x736c_6167),
             stick: Stick::new(STICK_TOCK_HZ),
+            crack_filter: HighPass::default(),
             snap_filter: BandPass::default(),
             push_filter: BandPass::default(),
             push_filter2: BandPass::default(),
             rattle_filter: BandPass::default(),
             wires_filter: BandPass::default(),
-            wires_bump: BandPass::default(),
             dc: DcBlocker::default(),
         };
         snare.set_sample_rate(sample_rate);
@@ -305,6 +323,8 @@ impl Snare {
         self.excite_coef = decay_coef(EXCITE_TAU_S, sample_rate);
         self.excite_attack_step = 1.0 / (EXCITE_ATTACK_S * sample_rate);
         self.snap_coef = decay_coef(SNAP_TAU_S, sample_rate);
+        self.crack_coef = decay_coef(CRACK_TAU_S, sample_rate);
+        self.crack_filter.set(CRACK_HP_HZ, sample_rate);
         self.push_attack_step = 1.0 / (SHELL_PUSH_ATTACK_S * sample_rate);
         self.push_filter.set(SHELL_PUSH_HZ, SHELL_PUSH_Q, sample_rate);
         self.push_filter2.set(SHELL_PUSH_HZ, SHELL_PUSH_Q, sample_rate);
@@ -323,7 +343,6 @@ impl Snare {
         self.snap_filter.set(SNAP_HZ, SNAP_Q, sample_rate);
         self.rattle_filter.set(CAN_RATTLE_HZ, CAN_RATTLE_Q, sample_rate);
         self.wires_filter.set(WIRES_HZ, WIRES_Q, sample_rate);
-        self.wires_bump.set(WIRES_BUMP_HZ, WIRES_BUMP_Q, sample_rate);
         self.dc.set_sample_rate(sample_rate);
         // Force a coefficient refresh on the next sample.
         self.control_counter = 0;
@@ -332,6 +351,7 @@ impl Snare {
     pub fn reset(&mut self) {
         self.active = false;
         self.excite_env = 0.0;
+        self.crack_env = 0.0;
         self.snap_env = 0.0;
         self.wires_env = 0.0;
         self.buzz = 0.0;
@@ -349,12 +369,12 @@ impl Snare {
         self.damp_state = 0.0;
         self.tail_level = 0.0;
         self.stick.reset();
+        self.crack_filter.reset();
         self.snap_filter.reset();
         self.push_filter.reset();
         self.push_filter2.reset();
         self.rattle_filter.reset();
         self.wires_filter.reset();
-        self.wires_bump.reset();
         self.dc.reset();
     }
 
@@ -365,6 +385,7 @@ impl Snare {
         self.velocity = velocity;
         self.excite_ramp = 0.0;
         self.excite_env = 1.0;
+        self.crack_env = 1.0;
         self.stick.strike(velocity, self.sample_rate);
         self.push_ramp = 0.0;
         self.push_env = 1.0;
@@ -401,6 +422,7 @@ impl Snare {
         if self.excite_env < SILENCE
             && self.push_env < SILENCE
             && self.snap_env < SILENCE
+            && self.crack_env < SILENCE
             && self.wires_env < SILENCE
             && self.out_level < SILENCE
             && self.tail_level < SILENCE
@@ -428,7 +450,14 @@ impl Snare {
         self.excite_env *= self.excite_coef;
 
         // ---- Stick contact -----------------------------------------------------
-        let stick = self.stick.process(white) * STICK_LEVEL * self.velocity;
+        let crack = self.crack_filter.process(self.crack_noise.next_sample())
+            * self.excite_ramp
+            * self.crack_env
+            * CRACK_LEVEL
+            * (1.0 - g);
+        self.crack_env *= self.crack_coef;
+        let stick_level = CLEAN_STICK_LEVEL + (STICK_LEVEL - CLEAN_STICK_LEVEL) * g;
+        let stick = (self.stick.process(white) * stick_level + crack) * self.velocity;
         // Snap rides on the stick ramp so it starts as softly as the excitation.
         let snap = self.snap_filter.process(white)
             * self.excite_ramp
@@ -439,8 +468,9 @@ impl Snare {
 
         // ---- Head: the same excitation rings every membrane mode -------------
         let mut head = 0.0;
-        for (res, &gain) in self.head.iter_mut().zip(&HEAD_GAINS) {
-            head += res.process(excite * gain);
+        let gains = HEAD_GAINS_CLEAN.iter().zip(&HEAD_GAINS);
+        for (res, (&clean, &can)) in self.head.iter_mut().zip(gains) {
+            head += res.process(excite * (clean + (can - clean) * g));
         }
         head *= HEAD_LEVEL + (CAN_HEAD_LEVEL - HEAD_LEVEL) * g;
 
@@ -460,8 +490,7 @@ impl Snare {
         // ---- Wires, gated by the head's motion -------------------------------
         self.buzz += self.buzz_coef * (head.abs() - self.buzz);
         self.wires_ramp = (self.wires_ramp + self.wires_attack_step).min(1.0);
-        let wire_noise =
-            self.wires_filter.process(white) + self.wires_bump.process(white) * WIRES_BUMP_MIX;
+        let wire_noise = self.wires_filter.process(white);
         // Harder hits are brighter: wires scale with velocity on top of the overall gain.
         let wires = wire_noise
             * (self.wires_env * WIRES_LEVEL + self.buzz * BUZZ_LEVEL)
