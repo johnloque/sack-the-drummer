@@ -1,14 +1,15 @@
 //! Global FX: the chain that colours the Master bus and, one instance per voice,
 //! the individual outputs whose "FX on Out" toggle is on.
 //!
-//! Order: Room -> Saturation -> Clipper -> HPF -> LPF -> Master Gain. The stages land one at
-//! a time; until then a stage passes the signal through untouched.
+//! Order: Room -> Saturation -> Clipper -> HPF -> LPF -> Master Gain.
 
 mod filter;
+mod room;
 mod shaper;
 
 use crate::params::SackParams;
 use filter::{Butterworth4, FilterMode};
+use room::Room;
 use shaper::Shaper;
 
 /// The global FX parameters for one sample. Read once per sample and shared by
@@ -41,6 +42,7 @@ impl FxControls {
 /// One stereo instance of the global FX chain.
 pub struct FxChain {
     sample_rate: f32,
+    room: Room,
     /// Saturation and clipper, sharing one 4x oversampled domain.
     shaper: Shaper,
     hpf: Butterworth4,
@@ -51,29 +53,33 @@ impl FxChain {
     pub fn new(sample_rate: f32) -> Self {
         Self {
             sample_rate,
+            room: Room::new(sample_rate),
             shaper: Shaper::new(sample_rate),
             hpf: Butterworth4::new(FilterMode::HighPass),
             lpf: Butterworth4::new(FilterMode::LowPass),
         }
     }
 
-    /// Sizes the delay lines (later, for the Room). Called from `initialize()`
-    /// only: never on the audio thread.
+    /// Sizes the Room's delay lines. Called from `initialize()` only: never on
+    /// the audio thread.
     pub fn set_sample_rate(&mut self, sample_rate: f32) {
         self.sample_rate = sample_rate;
+        self.room.set_sample_rate(sample_rate);
         self.shaper.set_sample_rate(sample_rate);
         self.reset();
     }
 
     /// Clears every tail, without reallocating.
     pub fn reset(&mut self) {
+        self.room.reset();
         self.shaper.reset();
         self.hpf.reset();
         self.lpf.reset();
     }
 
     pub fn process(&mut self, input: [f32; 2], controls: &FxControls) -> [f32; 2] {
-        let x = self.shaper.process(input, controls.saturation, controls.clipper);
+        let x = self.room.process(input, controls.room_amount, controls.room_size);
+        let x = self.shaper.process(x, controls.saturation, controls.clipper);
         let x = self.hpf.process(x, controls.hpf_hz, self.sample_rate);
         let x = self.lpf.process(x, controls.lpf_hz, self.sample_rate);
         x.map(|x| x * controls.gain)

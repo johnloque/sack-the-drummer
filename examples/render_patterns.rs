@@ -216,7 +216,7 @@ fn glide(from: f32, to: f32, length_s: f32, t: f32) -> f32 {
 /// Applied to the rock beat (5 bars at 120 BPM: 10 s, then the tail).
 const FX_TAKES: &[FxTake] = &[
     FxTake {
-        name: "01_dry",
+        name: "01_default",
         automate: |_, _| {},
     },
     FxTake {
@@ -279,6 +279,28 @@ const FX_TAKES: &[FxTake] = &[
             set(&p.saturation, 0.5);
             set(&p.clipper, 0.75);
         },
+    },
+    FxTake {
+        name: "14_room_off",
+        automate: |p, _| set(&p.room_amount, 0.0),
+    },
+    FxTake {
+        name: "15_room_small_30",
+        automate: |p, _| {
+            set(&p.room_amount, 0.3);
+            set(&p.room_size, 0.0);
+        },
+    },
+    FxTake {
+        name: "16_room_large_30",
+        automate: |p, _| {
+            set(&p.room_amount, 0.3);
+            set(&p.room_size, 1.0);
+        },
+    },
+    FxTake {
+        name: "17_room_100",
+        automate: |p, _| set(&p.room_amount, 1.0),
     },
 ];
 
