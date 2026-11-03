@@ -86,6 +86,24 @@ const DECAY_S: (f32, f32) = (0.2, 3.0);
 /// fast ride patterns do not click.
 const ATTACK_S: f32 = 0.001;
 
+// ---- Velocity ------------------------------------------------------------------------
+
+/// A full-velocity hit is the reference ride. A softer one is a cleaner ping:
+/// - the strike's FM index follows `v`;
+/// - the bell tilts by `6 * VEL_TILT * (v - 1)` dB per octave around the pivot,
+///   at the same power (the fast-dying top partials fade first);
+/// - the wash, sizzle and splash, which only a hard hit pumps into the metal,
+///   follow `v^exp` on top of the velocity gain;
+/// - the decay time follows `v^VEL_DECAY_EXP`.
+const VEL_TILT: f32 = 1.0;
+const VEL_TILT_PIVOT_HZ: f32 = 2_000.0;
+const VEL_WASH_EXP: f32 = 1.0;
+const VEL_SIZZLE_EXP: f32 = 1.5;
+const VEL_SPLASH_EXP: f32 = 1.0;
+const VEL_DECAY_EXP: f32 = 0.3;
+/// Keeps the tilt finite on a near-silent hit.
+const MIN_VELOCITY: f32 = 0.05;
+
 // ---- Chop/Gating ---------------------------------------------------------------------
 
 /// Gate rate mapped by the knob, and how fast the gate reaches full depth.
@@ -122,6 +140,14 @@ pub struct Ride {
 
     active: bool,
     velocity: f32,
+    /// Velocity tone of the current hit: tilted partial amplitudes, strike FM
+    /// index, wash / sizzle / splash gains and decay time scale.
+    partial_amps: [f32; N],
+    strike_index: f32,
+    wash_gain: f32,
+    sizzle_gain: f32,
+    splash_gain: f32,
+    decay_scale: f32,
     ramp: f32,
     /// Level of each envelope when the hit came in, ramped up to 1 over `ATTACK_S`.
     partial_starts: [f32; N],
@@ -170,6 +196,12 @@ impl Ride {
             chop_inc: 0.0,
             active: false,
             velocity: 0.0,
+            partial_amps: PARTIALS.map(|(_, amp, _, _)| amp),
+            strike_index: STRIKE_INDEX,
+            wash_gain: 1.0,
+            sizzle_gain: 1.0,
+            splash_gain: 1.0,
+            decay_scale: 1.0,
             ramp: 1.0,
             partial_starts: [0.0; N],
             partial_envs: [0.0; N],
@@ -241,21 +273,32 @@ impl Ride {
     }
 
     pub fn trigger(&mut self, velocity: f32) {
+        let v = velocity.max(MIN_VELOCITY);
+        let amps = tilted_partials(v);
+        let wash_gain = v.powf(VEL_WASH_EXP);
         // Each envelope restarts from its current level (relative to the new
-        // velocity) and ramps up to full: phases keep running, so no click.
+        // velocity and tone) and ramps up to full: phases keep running, so no click.
         let scale = if self.active {
             self.velocity / velocity.max(1e-3)
         } else {
             0.0
         };
-        let current = |env: f32, start: f32, ramp: f32| {
-            ((start + (1.0 - start) * ramp) * env * scale).min(1.0)
+        let current = |env: f32, start: f32, ramp: f32, ratio: f32| {
+            ((start + (1.0 - start) * ramp) * env * scale * ratio).min(1.0)
         };
-        for k in 0..N {
+        for (k, &amp) in amps.iter().enumerate() {
+            let ratio = self.partial_amps[k] / amp;
             self.partial_starts[k] =
-                current(self.partial_envs[k], self.partial_starts[k], self.ramp);
+                current(self.partial_envs[k], self.partial_starts[k], self.ramp, ratio);
         }
-        self.wash_start = current(self.wash_env, self.wash_start, self.ramp);
+        let ratio = self.wash_gain / wash_gain;
+        self.wash_start = current(self.wash_env, self.wash_start, self.ramp, ratio);
+        self.partial_amps = amps;
+        self.strike_index = STRIKE_INDEX * v;
+        self.wash_gain = wash_gain;
+        self.sizzle_gain = v.powf(VEL_SIZZLE_EXP);
+        self.splash_gain = v.powf(VEL_SPLASH_EXP);
+        self.decay_scale = v.powf(VEL_DECAY_EXP);
         if !self.active {
             self.carrier_phases = [0.0; N];
             self.modulator_phases = [0.0; N];
@@ -282,7 +325,7 @@ impl Ride {
         }
         let sr = self.sample_rate;
         if self.control_counter == 0 {
-            let decay_s = exp_map(DECAY_S, decay);
+            let decay_s = exp_map(DECAY_S, decay) * self.decay_scale;
             for (coef, &(_, _, ratio, _)) in self.partial_coefs.iter_mut().zip(&PARTIALS) {
                 *coef = decay_coef(decay_s * ratio, sr);
             }
@@ -295,11 +338,11 @@ impl Ride {
         let ramp = self.ramp;
 
         // ---- Bell ----------------------------------------------------------------
-        let index = STRIKE_INDEX * self.strike_env + DIRT_INDEX * dirt * dirt;
+        let index = self.strike_index * self.strike_env + DIRT_INDEX * dirt * dirt;
         self.strike_env *= self.strike_coef;
         let drift_depth = DIRT_DRIFT * dirt * self.drift_norm;
         let mut bell = 0.0;
-        for (k, &(hz, amp, _, ratio)) in PARTIALS.iter().enumerate() {
+        for (k, &(hz, _, _, ratio)) in PARTIALS.iter().enumerate() {
             let inc = hz * PITCH_SCALE / sr;
             let wobble = if dirt > 0.0 {
                 let lp = &mut self.drifts[k];
@@ -312,7 +355,9 @@ impl Ride {
             let modulator = (TAU * self.modulator_phases[k]).sin();
             let env = self.partial_envs[k]
                 * (self.partial_starts[k] + (1.0 - self.partial_starts[k]) * ramp);
-            bell += (TAU * self.carrier_phases[k] + index * modulator).sin() * amp * env;
+            bell += (TAU * self.carrier_phases[k] + index * modulator).sin()
+                * self.partial_amps[k]
+                * env;
             self.carrier_phases[k] = (self.carrier_phases[k] + inc).fract();
             self.modulator_phases[k] =
                 (self.modulator_phases[k] + inc * ratio * (1.0 + wobble)).fract();
@@ -336,7 +381,7 @@ impl Ride {
             sizzle += bp.process(metal) * gain;
         }
         // Rides the attack ramp, so a re-hit swells in like the rest.
-        let sizzle = sizzle * self.sizzle_env * ramp * SIZZLE_LEVEL;
+        let sizzle = sizzle * self.sizzle_env * ramp * SIZZLE_LEVEL * self.sizzle_gain;
         self.sizzle_env *= self.sizzle_coef;
 
         // ---- Stick on metal ------------------------------------------------------
@@ -344,11 +389,11 @@ impl Ride {
         for (bp, &(_, _, gain)) in self.splash.iter_mut().zip(&SPLASH_FORMANTS) {
             splash += bp.process(metal) * gain;
         }
-        let tick = splash * self.splash_env * ramp * SPLASH_LEVEL
+        let tick = splash * self.splash_env * ramp * SPLASH_LEVEL * self.splash_gain
             + self.stick.process(white) * STICK_LEVEL;
         self.splash_env *= self.splash_coef;
 
-        let body = bell * BELL_LEVEL + wash * wash_env * WASH_LEVEL + sizzle;
+        let body = bell * BELL_LEVEL + wash * wash_env * WASH_LEVEL * self.wash_gain + sizzle;
         let out = (body * self.chop_gate(chop) + tick) * self.velocity;
 
         if self.partial_envs.iter().all(|&e| e < SILENCE)
@@ -382,6 +427,17 @@ impl Ride {
         self.gate += self.chop_edge_coef * (target - self.gate);
         self.gate
     }
+}
+
+/// Bell partial amplitudes for a hit at `velocity`: tilted around the pivot,
+/// at the power of the reference amplitudes.
+fn tilted_partials(velocity: f32) -> [f32; N] {
+    let slope = VEL_TILT * (velocity - 1.0);
+    let amps = PARTIALS
+        .map(|(hz, amp, _, _)| amp * (hz * PITCH_SCALE / VEL_TILT_PIVOT_HZ).powf(slope));
+    let power = |a: &[f32; N]| a.iter().map(|x| x * x).sum::<f32>();
+    let norm = (power(&PARTIALS.map(|p| p.1)) / power(&amps)).sqrt();
+    amps.map(|a| a * norm)
 }
 
 /// Normalization of noise low-passed by two one-poles (coefficient `a`, pole
@@ -476,6 +532,77 @@ mod tests {
             .map(|i| rms(&b[i..i + win]) / rms(&a[i..i + win]).max(1e-9))
             .collect();
         assert!(ratios.iter().any(|&r| r > 0.8) && ratios.iter().any(|&r| r < 0.2));
+    }
+
+    /// RMS frequency (the spectrum's second moment): independent of the gain.
+    fn brightness(x: &[f32]) -> f32 {
+        let power: f32 = x.iter().map(|s| s * s).sum();
+        let diff: f32 = x.windows(2).map(|w| (w[1] - w[0]).powi(2)).sum();
+        SR / TAU * (diff / power).sqrt()
+    }
+
+    fn hit(velocity: f32) -> Vec<f32> {
+        let mut ride = Ride::new(SR);
+        ride.trigger(velocity);
+        render(&mut ride, 2 * SR as usize, 0.5, 0.2, 0.0)
+    }
+
+    #[test]
+    fn full_velocity_is_the_reference_tone() {
+        let amps = tilted_partials(1.0);
+        assert!(amps.iter().zip(&PARTIALS).all(|(a, p)| (a - p.1).abs() < 1e-6));
+        let mut ride = Ride::new(SR);
+        ride.trigger(1.0);
+        assert_eq!(ride.strike_index, STRIKE_INDEX);
+        let gains = [ride.wash_gain, ride.sizzle_gain, ride.splash_gain, ride.decay_scale];
+        assert_eq!(gains, [1.0; 4]);
+    }
+
+    #[test]
+    fn softer_hits_are_cleaner_pings() {
+        let [soft, normal, hard] = [0.25, 0.7, 1.0].map(|v| brightness(&hit(v)[..SR as usize / 2]));
+        println!("{soft:.0} < {normal:.0} < {hard:.0} Hz");
+        assert!(soft < normal && normal < hard);
+        assert!(hard > 1.2 * soft);
+    }
+
+    #[test]
+    fn softer_hits_fade_sooner() {
+        // Tail against head, so the velocity gain cancels out.
+        let sustain = |velocity: f32| {
+            let x = hit(velocity);
+            rms(&x[SR as usize..]) / rms(&x[..SR as usize / 10])
+        };
+        let (soft, hard) = (sustain(0.25), sustain(1.0));
+        assert!(hard > 1.5 * soft, "{hard} vs {soft}");
+    }
+
+    #[test]
+    fn rehit_at_another_velocity_keeps_every_level() {
+        // Ringing softly, hit hard: each partial and the wash restart from the
+        // amplitude they had, whatever the change of tone.
+        // Amplitudes at the instant of the hit, before the ramp moves.
+        let partials = |r: &Ride| -> [f32; N] {
+            std::array::from_fn(|k| {
+                let start = r.partial_starts[k];
+                let env = r.partial_envs[k] * (start + (1.0 - start) * r.ramp);
+                env * r.partial_amps[k] * r.velocity
+            })
+        };
+        let wash = |r: &Ride| {
+            let env = r.wash_env * (r.wash_start + (1.0 - r.wash_start) * r.ramp);
+            env * r.wash_gain * r.velocity
+        };
+        let mut ride = Ride::new(SR);
+        ride.trigger(0.3);
+        render(&mut ride, SR as usize / 2, 0.6, 0.0, 0.0);
+        let (before, wash_before) = (partials(&ride), wash(&ride));
+        ride.trigger(1.0);
+        let close = |a: f32, b: f32| (a - b).abs() <= 0.01 * b;
+        for (k, (a, b)) in partials(&ride).iter().zip(&before).enumerate() {
+            assert!(close(*a, *b), "partial {k}: {a} vs {b}");
+        }
+        assert!(close(wash(&ride), wash_before), "wash: {} vs {wash_before}", wash(&ride));
     }
 
     #[test]

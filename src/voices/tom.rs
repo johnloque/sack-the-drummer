@@ -44,8 +44,18 @@ pub struct Tuning {
 const BEND_DEPTH: (f32, f32) = (0.03, 1.0);
 /// More tension also drops faster.
 const BEND_TAU_S: (f32, f32) = (0.050, 0.020);
-/// Soft hits bend less.
-const BEND_VELOCITY: f32 = 0.4;
+/// A full-velocity hit is the reference tom. Softer hits:
+/// - bend less: the head's tension, hence its pitch, rises with the square of
+///   its displacement, so the bend depth follows `v^VEL_BEND_EXP` (as the kick);
+/// - excite fewer upper modes: the membrane modes and the skin follow
+///   `v^VEL_MODE_EXP` on top of the velocity gain;
+/// - saturate less: the tonal tanh sees `v^VEL_DRIVE_SHARE` of the velocity and
+///   the rest is applied after it, so the accent still sounds louder through it.
+///   Less than the kick's share: the low tom's tanh runs deep in saturation, where
+///   only the gain after it remains (0.7^0.75: -2.3 dB).
+const VEL_BEND_EXP: f32 = 1.5;
+const VEL_MODE_EXP: f32 = 1.0;
+const VEL_DRIVE_SHARE: f32 = 0.25;
 
 /// The fundamental swells for a few ms after the stick instead of starting on a
 /// spike (an instant peak is what makes a drum sound like a bongo).
@@ -139,6 +149,12 @@ pub struct Tom {
 
     active: bool,
     velocity: f32,
+    /// Velocity tone of the current hit: bend depth scale, upper modes gain, and
+    /// the velocity gain before and after the tonal tanh.
+    bend_scale: f32,
+    mode_vel: f32,
+    drive_in: f32,
+    drive_out: f32,
     phase: f32,
     head2_phase: f32,
     mode_phases: [f32; 3],
@@ -192,6 +208,10 @@ impl Tom {
             tri_lp_a: 0.0,
             active: false,
             velocity: 0.0,
+            bend_scale: 1.0,
+            mode_vel: 1.0,
+            drive_in: 0.0,
+            drive_out: 0.0,
             phase: 0.0,
             head2_phase: 0.0,
             mode_phases: [0.0; 3],
@@ -278,10 +298,12 @@ impl Tom {
     /// Strikes the tom. A hit while it still rings keeps the phases running and
     /// swells from the current level, so fills never click.
     pub fn trigger(&mut self, velocity: f32) {
+        let mode_vel = velocity.powf(VEL_MODE_EXP);
         if self.active {
             let scale = self.velocity / velocity.max(1e-3);
             self.ramp = (self.amp_env * self.ramp * scale).min(1.0);
-            self.mode_ramp = (self.mode_envs[0] * self.mode_ramp * scale).min(1.0);
+            let mode_scale = scale * self.mode_vel / mode_vel.max(1e-3);
+            self.mode_ramp = (self.mode_envs[0] * self.mode_ramp * mode_scale).min(1.0);
         } else {
             self.phase = 0.0;
             self.head2_phase = 0.0;
@@ -299,6 +321,10 @@ impl Tom {
         }
         self.active = true;
         self.velocity = velocity;
+        self.bend_scale = velocity.powf(VEL_BEND_EXP);
+        self.mode_vel = mode_vel;
+        self.drive_in = velocity.powf(VEL_DRIVE_SHARE);
+        self.drive_out = velocity.powf(1.0 - VEL_DRIVE_SHARE);
         self.bend_env = 1.0;
         self.amp_env = 1.0;
         self.mode_envs = [1.0; 3];
@@ -332,8 +358,7 @@ impl Tom {
             let shell_tau = (decay_s * SHELL_DECAY_RATIO).clamp(SHELL_TAU_S.0, SHELL_TAU_S.1);
             self.shell_coef = decay_coef(shell_tau, sr);
             self.bend_coef = decay_coef(exp_map(BEND_TAU_S, tension), sr);
-            self.bend_depth = exp_map(BEND_DEPTH, tension)
-                * (1.0 - BEND_VELOCITY + BEND_VELOCITY * self.velocity);
+            self.bend_depth = exp_map(BEND_DEPTH, tension) * self.bend_scale;
             let freq = t.pitch_hz * (1.0 + self.bend_depth * self.bend_env);
             let skin_tau = (decay_s * SKIN_DECAY_RATIO).clamp(SKIN_TAU_S.0, SKIN_TAU_S.1);
             self.skin_coef = decay_coef(skin_tau, sr);
@@ -361,14 +386,15 @@ impl Tom {
         self.head2_phase = (self.head2_phase + inc * t.head2_ratio).fract();
 
         self.ramp = (self.ramp + self.attack_step).min(1.0);
-        let amp = self.amp_env * self.ramp * self.velocity;
+        let env = self.amp_env * self.ramp;
+        let amp = env * self.velocity;
         self.amp_env *= self.amp_coef;
-        let mut tonal = (self.tri_lp * TRI_GAIN + head2 * t.head2_gain) * amp;
+        let mut tonal = (self.tri_lp * TRI_GAIN + head2 * t.head2_gain) * env * self.drive_in;
 
         // Higher membrane modes follow the same pitch drop but die out faster,
         // each with its own rough amplitude.
         self.mode_ramp = (self.mode_ramp + self.mode_attack_step).min(1.0);
-        let mode_amp = self.mode_ramp * self.velocity * mode_gain;
+        let mode_amp = self.mode_ramp * self.drive_in * self.mode_vel * mode_gain;
         for k in 0..3 {
             let (ratio, gain, _) = t.modes[k];
             let lp = &mut self.rough[k];
@@ -392,8 +418,11 @@ impl Tom {
         self.shell_env *= self.shell_coef;
         self.slap_ramp = (self.slap_ramp + self.slap_attack_step).min(1.0);
         // Skin rides on the shell's ramp.
-        let skin =
-            series(&mut self.skin_filter, white) * self.shell_ramp * self.skin_env * t.skin_level;
+        let skin = series(&mut self.skin_filter, white)
+            * self.shell_ramp
+            * self.skin_env
+            * t.skin_level
+            * self.mode_vel;
         self.skin_env *= self.skin_coef;
         let slap =
             series(&mut self.slap_filter, white) * self.slap_ramp * self.slap_env * t.slap_level;
@@ -407,7 +436,7 @@ impl Tom {
         }
 
         Hit {
-            tonal: (t.drive * tonal).tanh() / t.drive,
+            tonal: (t.drive * tonal).tanh() / t.drive * self.drive_out,
             attack: (stick + shell + skin + slap + air) * self.velocity,
             amp,
             phase: self.phase,
@@ -441,4 +470,50 @@ pub fn exp_map(range: (f32, f32), x: f32) -> f32 {
 /// Per-sample multiplier for an exponential decay with time constant `tau_s`.
 pub fn decay_coef(tau_s: f32, sample_rate: f32) -> f32 {
     (-1.0 / (tau_s * sample_rate)).exp()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::high_tom::TUNING;
+    use super::*;
+
+    const SR: f32 = 48_000.0;
+
+    #[test]
+    fn full_velocity_is_the_reference_tone() {
+        let mut tom = Tom::new(TUNING, SR);
+        tom.trigger(1.0);
+        assert_eq!([tom.bend_scale, tom.mode_vel, tom.drive_in, tom.drive_out], [1.0; 4]);
+    }
+
+    #[test]
+    fn softer_hits_bend_less() {
+        // Mean pitch over the first 20 ms, from the fundamental's increment.
+        let early_hz = |velocity: f32| {
+            let mut tom = Tom::new(TUNING, SR);
+            tom.trigger(velocity);
+            let n = (0.020 * SR) as usize;
+            (0..n).map(|_| tom.next_hit(0.4, 1.0, 1.0, 1.0).inc).sum::<f32>() * SR / n as f32
+        };
+        let [soft, normal, hard] = [0.25, 0.7, 1.0].map(early_hz);
+        println!("first 20 ms: {soft:.0} < {normal:.0} < {hard:.0} Hz");
+        assert!(soft < normal && normal < hard);
+        assert!(hard > 1.3 * soft);
+    }
+
+    #[test]
+    fn rehit_keeps_the_modes_level() {
+        // Ringing softly, hit hard: the modes restart from the amplitude they had
+        // (in the tanh's linear range, where the gains before and after multiply).
+        let level = |tom: &Tom| tom.mode_envs[0] * tom.mode_ramp * tom.velocity * tom.mode_vel;
+        let mut tom = Tom::new(TUNING, SR);
+        tom.trigger(0.3);
+        for _ in 0..(0.050 * SR) as usize {
+            tom.next_hit(0.6, 0.5, 1.0, 1.0);
+        }
+        let before = level(&tom);
+        tom.trigger(1.0);
+        let after = level(&tom);
+        assert!((after - before).abs() < 1e-3 * before, "{after} vs {before}");
+    }
 }

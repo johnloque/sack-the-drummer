@@ -5,6 +5,7 @@ use std::path::{Path, PathBuf};
 
 pub const SAMPLE_RATE: u32 = 48_000;
 const BPM: f32 = 140.0;
+#[allow(dead_code)] // Not every example uses it.
 const HITS: usize = 4;
 /// Matches the default -6 dB voice Level.
 const LEVEL: f32 = 0.5;
@@ -20,6 +21,7 @@ pub fn out_dir(voice: &str) -> std::io::Result<PathBuf> {
 
 /// 4 quarter-note hits at 140 BPM (accent on the first), then `tail_s` of ring-out.
 /// `trigger(velocity)` starts a hit, `next()` renders one sample.
+#[allow(dead_code)] // Not every example uses it.
 pub fn render_hits(
     tail_s: f32,
     mut trigger: impl FnMut(f32),

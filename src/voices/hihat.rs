@@ -73,9 +73,20 @@ const BLOOM_TAU_S: f32 = 0.012;
 const RUB_DEPTH: f32 = 0.35;
 const RUB_PERIOD_S: f32 = 0.07;
 const RUB_TAU_S: f32 = 0.025;
-/// Harder hits are brighter: the band-pass centre is scaled by
-/// `1 - VELOCITY_DARKEN * (1 - velocity)`.
-const VELOCITY_DARKEN: f32 = 0.25;
+/// A full-velocity hit is the reference hat. Softer hits are darker: the whole
+/// filter chain (band-pass and high-passes) is scaled by
+/// `1 - VELOCITY_DARKEN * (1 - velocity)`, and a high shelf
+/// `y = x - d * (x - lowpass(x))` cuts the top by `d = VEL_SHELF_DEPTH * (1 - v)`
+/// (the air noise runs up to Nyquist: moving the filters alone leaves it bright).
+/// They also ring shorter (decay time `v^VEL_DECAY_EXP`) and, open, swell slower
+/// (attack time `v^-VEL_ATTACK_EXP`).
+const VELOCITY_DARKEN: f32 = 0.35;
+const VEL_SHELF_HZ: f32 = 7_000.0;
+const VEL_SHELF_DEPTH: f32 = 0.8;
+const VEL_DECAY_EXP: f32 = 0.3;
+const VEL_ATTACK_EXP: f32 = 0.5;
+/// Keeps the attack finite on a near-silent hit.
+const MIN_VELOCITY: f32 = 0.05;
 /// Attack, linear in Opening squared: a choked hat ticks at once, open plates
 /// bloom (reference at ~70%: -10 dB at 10 ms, peak at 20-40 ms). An instant open
 /// attack sounds like a snare.
@@ -124,6 +135,12 @@ pub struct HiHat {
 
     active: bool,
     velocity: f32,
+    /// Decay and attack time scales and high-shelf cut of the current hit.
+    decay_scale: f32,
+    attack_scale: f32,
+    shelf_depth: f32,
+    shelf_a: f32,
+    shelf_lp: f32,
     ramp: f32,
     env: f32,
     env_coef: f32,
@@ -177,6 +194,11 @@ impl HiHat {
             drift_period: 1,
             active: false,
             velocity: 0.0,
+            decay_scale: 1.0,
+            attack_scale: 1.0,
+            shelf_depth: 0.0,
+            shelf_a: 0.0,
+            shelf_lp: 0.0,
             ramp: 0.0,
             env: 0.0,
             env_coef: 0.0,
@@ -224,6 +246,7 @@ impl HiHat {
         self.rub_period = ((RUB_PERIOD_S * sample_rate) as u32).max(1);
         self.drift_coef = 1.0 - decay_coef(HOLD_DRIFT_TAU_S, sample_rate);
         self.drift_period = ((HOLD_DRIFT_PERIOD_S * sample_rate) as u32).max(1);
+        self.shelf_a = 1.0 - (-TAU * VEL_SHELF_HZ / sample_rate).exp();
         // Force a coefficient refresh on the next sample.
         self.control_counter = 0;
     }
@@ -232,6 +255,7 @@ impl HiHat {
         self.active = false;
         self.env = 0.0;
         self.held = 0.0;
+        self.shelf_lp = 0.0;
         self.band.reset();
         self.formants.iter_mut().for_each(BandPass::reset);
         self.hp1.reset();
@@ -243,6 +267,10 @@ impl HiHat {
     pub fn trigger(&mut self, velocity: f32) {
         self.active = true;
         self.velocity = velocity;
+        let v = velocity.max(MIN_VELOCITY);
+        self.decay_scale = v.powf(VEL_DECAY_EXP);
+        self.attack_scale = v.powf(-VEL_ATTACK_EXP);
+        self.shelf_depth = VEL_SHELF_DEPTH * (1.0 - velocity.clamp(0.0, 1.0));
         self.ramp = 0.0;
         self.env = 1.0;
         self.bloom = 1.0;
@@ -309,6 +337,9 @@ impl HiHat {
         let metal = cluster + air;
 
         let shaped = self.hp2.process(self.hp1.process(self.band.process(metal)));
+        // The low-pass keeps running so a re-hit at another velocity does not click.
+        self.shelf_lp += self.shelf_a * (shaped - self.shelf_lp);
+        let shaped = shaped - self.shelf_depth * (shaped - self.shelf_lp);
 
         // ---- Envelope, with the plates rubbing when open ----------------------
         self.ramp = (self.ramp + self.attack_step).min(1.0);
@@ -346,12 +377,12 @@ impl HiHat {
         let band_hz = (glide(BAND_HZ, tone) * ratio * brightness).min(max_hz);
         let q = BAND_Q.0 + (BAND_Q.1 - BAND_Q.0) * tone;
         self.band.set(band_hz, q, sr);
-        let hp_hz = (glide(HIGH_PASS_HZ, tone) * ratio).min(max_hz);
+        let hp_hz = (glide(HIGH_PASS_HZ, tone) * ratio * brightness).min(max_hz);
         self.hp1.set(hp_hz, sr);
         self.hp2.set(hp_hz, sr);
-        self.env_coef = decay_coef(glide(DECAY_S, opening), sr);
+        self.env_coef = decay_coef(glide(DECAY_S, opening) * self.decay_scale, sr);
         self.openness = opening * opening;
-        let attack_s = ATTACK_S.0 + (ATTACK_S.1 - ATTACK_S.0) * self.openness;
+        let attack_s = (ATTACK_S.0 + (ATTACK_S.1 - ATTACK_S.0) * self.openness) * self.attack_scale;
         self.attack_step = 1.0 / (attack_s * sr);
         self.trim = glide(OPENING_TRIM, opening) * OUTPUT_GAIN;
         let (lo, hi) = CLUSTER_FADE_RANGE;
@@ -469,6 +500,64 @@ mod tests {
         let m2 = d.iter().map(|v| v * v).sum::<f32>() / d.len() as f32;
         let m4 = d.iter().map(|v| v.powi(4)).sum::<f32>() / d.len() as f32;
         assert!(m4 / (m2 * m2) > 4.0, "kurtosis {}", m4 / (m2 * m2));
+    }
+
+    /// RMS frequency (the spectrum's second moment): independent of the gain.
+    fn brightness(x: &[f32]) -> f32 {
+        let power: f32 = x.iter().map(|s| s * s).sum();
+        let diff: f32 = x.windows(2).map(|w| (w[1] - w[0]).powi(2)).sum();
+        SR / TAU * (diff / power).sqrt()
+    }
+
+    fn hit_at(velocity: f32, opening: f32) -> Vec<f32> {
+        let mut hat = HiHat::new(SR);
+        hat.trigger(velocity);
+        render(&mut hat, SR as usize / 2, opening, 0.0, 0.0)
+    }
+
+    #[test]
+    fn full_velocity_is_the_reference_tone() {
+        let mut hat = HiHat::new(SR);
+        hat.trigger(1.0);
+        assert_eq!([hat.decay_scale, hat.attack_scale], [1.0; 2]);
+        assert_eq!(hat.shelf_depth, 0.0);
+        assert_eq!(1.0 - VELOCITY_DARKEN * (1.0 - hat.velocity), 1.0);
+    }
+
+    #[test]
+    fn softer_hits_are_darker() {
+        for opening in [0.2, 0.8] {
+            let [soft, normal, hard] =
+                [0.25, 0.7, 1.0].map(|v| brightness(&hit_at(v, opening)[..SR as usize / 10]));
+            println!("opening {opening}: {soft:.0} < {normal:.0} < {hard:.0} Hz");
+            assert!(soft < normal && normal < hard);
+            assert!(hard > 1.2 * soft);
+        }
+    }
+
+    #[test]
+    fn softer_hits_ring_shorter() {
+        // Tail against head, so the velocity gain cancels out.
+        let rms = |x: &[f32]| (x.iter().map(|s| s * s).sum::<f32>() / x.len() as f32).sqrt();
+        let sustain = |velocity: f32| {
+            let x = hit_at(velocity, 0.8);
+            // The head starts after a soft hit's slower swell.
+            rms(&x[SR as usize / 4..]) / rms(&x[SR as usize / 20..SR as usize / 10])
+        };
+        let (soft, hard) = (sustain(0.25), sustain(1.0));
+        assert!(hard > 1.2 * soft, "{hard} vs {soft}");
+    }
+
+    #[test]
+    fn soft_open_hats_swell_slower() {
+        // Time to reach half the hit's peak.
+        let rise = |velocity: f32| {
+            let x = hit_at(velocity, 1.0);
+            let peak = x.iter().fold(0.0f32, |m, s| m.max(s.abs()));
+            x.iter().position(|s| s.abs() > 0.5 * peak).unwrap()
+        };
+        let (soft, hard) = (rise(0.25), rise(1.0));
+        assert!(soft as f32 > 1.3 * hard as f32, "{soft} vs {hard}");
     }
 
     #[test]

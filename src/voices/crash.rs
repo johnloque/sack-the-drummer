@@ -133,6 +133,19 @@ const ATTACK_S: f32 = 0.0005;
 const STICK_TOCK_HZ: f32 = 4_000.0;
 const STICK_LEVEL: f32 = 0.3;
 
+// ---- Velocity ----------------------------------------------------------------------
+
+/// A full-velocity hit is the reference crash. Softer hits push less energy up
+/// into the high modes: the spectrum tilts by `6 * VEL_TILT * (v - 1)` dB per
+/// octave around the pivot (-2.2 dB/oct at 0.7), at the same power, so the
+/// velocity gain alone sets the level. The bloom depth follows `v`, and the decay
+/// time `v^VEL_DECAY_EXP`.
+const VEL_TILT: f32 = 1.2;
+const VEL_TILT_PIVOT_HZ: f32 = 2_000.0;
+const VEL_DECAY_EXP: f32 = 0.3;
+/// Keeps the tilt finite on a near-silent hit.
+const MIN_VELOCITY: f32 = 0.05;
+
 // ---- Abrasiveness ------------------------------------------------------------------
 
 /// Bit depth relative to the envelope, from nearly clean to crushed.
@@ -176,6 +189,8 @@ pub struct Crash {
     crush_levels: f32,
 
     active: bool,
+    /// Decay time scale of the current hit (`v^VEL_DECAY_EXP`).
+    decay_scale: f32,
     velocity: f32,
     ramp: f32,
     wash_env: f32,
@@ -184,12 +199,18 @@ pub struct Crash {
     body_lp: [f32; 2],
     strike: f32,
     strike_coef: f32,
-    /// Decay setting the mode coefficients were computed for.
-    mode_decay: f32,
+    /// Decay time the mode coefficients were computed for.
+    mode_decay_s: f32,
 
     modes: [Resonator; MODE_COUNT],
     mode_hz: [f32; MODE_COUNT],
     mode_gain: [f32; MODE_COUNT],
+    /// `ln(f / VEL_TILT_PIVOT_HZ)` of each mode, for the velocity tilt.
+    mode_log_hz: [f32; MODE_COUNT],
+    /// `sum(mode_gain^2)`: the power the tilt keeps.
+    mode_power: f32,
+    /// `mode_gain` tilted for the current hit's velocity.
+    hit_gain: [f32; MODE_COUNT],
     mode_tau_ratio: [f32; MODE_COUNT],
     mode_ring: [f32; MODE_COUNT],
     mode_env: [f32; MODE_COUNT],
@@ -203,6 +224,9 @@ pub struct Crash {
     stick: Stick,
     body: [BandPass; BODY_FORMANTS.len()],
     wash: [BandPass; WASH_FORMANTS.len()],
+    /// Velocity tilt of each formant.
+    body_tilt: [f32; BODY_FORMANTS.len()],
+    wash_tilt: [f32; WASH_FORMANTS.len()],
     dc: DcBlocker,
 
     grit: Box<[f32]>,
@@ -229,6 +253,7 @@ impl Crash {
             body_fast_coef: 0.0,
             crush_levels: 0.0,
             active: false,
+            decay_scale: 1.0,
             velocity: 0.0,
             ramp: 0.0,
             wash_env: 0.0,
@@ -237,10 +262,13 @@ impl Crash {
             body_lp: [0.0; 2],
             strike: 0.0,
             strike_coef: 0.0,
-            mode_decay: f32::NAN,
+            mode_decay_s: f32::NAN,
             modes: std::array::from_fn(|_| Resonator::default()),
             mode_hz: [0.0; MODE_COUNT],
             mode_gain: [0.0; MODE_COUNT],
+            mode_log_hz: [0.0; MODE_COUNT],
+            mode_power: 0.0,
+            hit_gain: [0.0; MODE_COUNT],
             mode_tau_ratio: [0.0; MODE_COUNT],
             mode_ring: [MODE_RING_S; MODE_COUNT],
             mode_env: [0.0; MODE_COUNT],
@@ -253,6 +281,8 @@ impl Crash {
             stick: Stick::new(STICK_TOCK_HZ),
             body: Default::default(),
             wash: Default::default(),
+            body_tilt: [1.0; BODY_FORMANTS.len()],
+            wash_tilt: [1.0; WASH_FORMANTS.len()],
             dc: DcBlocker::default(),
             grit: vec![0.0; GRIT_LEN].into_boxed_slice(),
             grit_pos: 0,
@@ -284,9 +314,39 @@ impl Crash {
             // Driven by noise, a resonator's level grows as sqrt(ring time): even
             // that out so the gain table alone shapes the spectrum.
             self.mode_gain[k] = 10f32.powf(db / 20.0) * (MODE_RING_S / ring).sqrt();
+            self.mode_log_hz[k] = (hz / VEL_TILT_PIVOT_HZ).ln();
             self.mode_tau_ratio[k] =
                 interp_log(&MODE_TAU_RATIO, hz) * (1.0 + MODE_TAU_SPREAD * rng.next_sample());
             self.mode_bloom[k] = interp_log(&MODE_BLOOM, hz);
+        }
+        self.mode_power = self.mode_gain.iter().map(|g| g * g).sum();
+        self.hit_gain = self.mode_gain;
+    }
+
+    /// Tilts the modes and formants for a hit at `velocity` (128 exponentials,
+    /// once per hit), keeping their power.
+    fn set_velocity_tone(&mut self, velocity: f32) {
+        let slope = VEL_TILT * (velocity.max(MIN_VELOCITY) - 1.0);
+        let mut power = 0.0;
+        for k in 0..MODE_COUNT {
+            let g = self.mode_gain[k] * (slope * self.mode_log_hz[k]).exp();
+            self.hit_gain[k] = g;
+            power += g * g;
+        }
+        let norm = (self.mode_power / power.max(1e-20)).sqrt();
+        self.hit_gain.iter_mut().for_each(|g| *g *= norm);
+
+        let tilt = |hz: f32| (hz / VEL_TILT_PIVOT_HZ).powf(slope);
+        let formants = BODY_FORMANTS.iter().chain(&WASH_FORMANTS);
+        let (plain, tilted) = formants.fold((0.0, 0.0), |(p, t), &(hz, _, gain)| {
+            (p + gain * gain, t + (gain * tilt(hz)).powi(2))
+        });
+        let norm = (plain / f32::max(tilted, 1e-20)).sqrt();
+        for (t, &(hz, _, _)) in self.body_tilt.iter_mut().zip(&BODY_FORMANTS) {
+            *t = tilt(hz) * norm;
+        }
+        for (t, &(hz, _, _)) in self.wash_tilt.iter_mut().zip(&WASH_FORMANTS) {
+            *t = tilt(hz) * norm;
         }
     }
 
@@ -296,7 +356,7 @@ impl Crash {
         self.bloom_coef = decay_coef(BLOOM_TAU_S, sample_rate);
         self.body_lp_a = 1.0 - (-std::f32::consts::TAU * BODY_LP_HZ / sample_rate).exp();
         self.strike_coef = decay_coef(STRIKE_TAU_S, sample_rate);
-        self.mode_decay = f32::NAN;
+        self.mode_decay_s = f32::NAN;
         for hp in self.mode_hp.iter_mut() {
             hp.set(MODE_HP_HZ, sample_rate);
         }
@@ -344,6 +404,8 @@ impl Crash {
         }
         self.active = true;
         self.velocity = velocity;
+        self.decay_scale = velocity.max(MIN_VELOCITY).powf(VEL_DECAY_EXP);
+        self.set_velocity_tone(velocity);
         self.wash_env = 1.0;
         self.bloom = 1.0;
         self.body_fast = 1.0;
@@ -361,14 +423,14 @@ impl Crash {
         let sr = self.sample_rate;
         let a = abrasiveness;
         if self.control_counter == 0 {
-            let decay_s = exp_map(DECAY_S, decay);
+            let decay_s = exp_map(DECAY_S, decay) * self.decay_scale;
             self.wash_coef = decay_coef(decay_s, sr);
             let fast = (decay_s * BODY_FAST_RATIO).clamp(BODY_FAST_TAU_S.0, BODY_FAST_TAU_S.1);
             self.body_fast_coef = decay_coef(fast, sr);
             self.crush_levels = (BITS.0 + (BITS.1 - BITS.0) * a).exp2() * 0.5;
-            // 128 exponentials: only when the knob moves.
-            if (decay - self.mode_decay).abs() > 1e-3 || self.mode_decay.is_nan() {
-                self.mode_decay = decay;
+            // 128 exponentials: only when the knob moves or a hit changes velocity.
+            if (decay_s - self.mode_decay_s).abs() > 1e-3 * decay_s || self.mode_decay_s.is_nan() {
+                self.mode_decay_s = decay_s;
                 for (coef, &ratio) in self.mode_env_coef.iter_mut().zip(&self.mode_tau_ratio) {
                     *coef = decay_coef(decay_s * ratio, sr);
                 }
@@ -389,8 +451,10 @@ impl Crash {
             * self.grain.next_gain(GRAIN_MAX_DEPTH * a * a);
 
         let mut body = 0.0;
-        for (bp, &(_, _, gain)) in self.body.iter_mut().zip(&BODY_FORMANTS) {
-            body += bp.process(metal) * gain;
+        for ((bp, &(_, _, gain)), tilt) in
+            self.body.iter_mut().zip(&BODY_FORMANTS).zip(self.body_tilt)
+        {
+            body += bp.process(metal) * gain * tilt;
         }
         self.body_lp[0] += self.body_lp_a * (body - self.body_lp[0]);
         self.body_lp[1] += self.body_lp_a * (self.body_lp[0] - self.body_lp[1]);
@@ -402,14 +466,16 @@ impl Crash {
             } else {
                 1.0
             };
-            wash += bp.process(metal) * gain * bite;
+            wash += bp.process(metal) * gain * bite * self.wash_tilt[k];
         }
 
         // ---- Envelopes -------------------------------------------------------------
         self.ramp = (self.ramp + self.attack_step).min(1.0);
         let level = self.ramp * self.velocity;
-        // The formant wash only blooms with the FM cluster: clean highs are there at once.
-        let wash_amp = self.wash_env * (1.0 - (1.0 - WASH_START) * self.bloom * fm);
+        // The formant wash only blooms with the FM cluster: clean highs are there at
+        // once. Softer hits bloom less.
+        let bloom = self.bloom * self.velocity;
+        let wash_amp = self.wash_env * (1.0 - (1.0 - WASH_START) * bloom * fm);
         let body_amp = self.wash_env * BODY_SUSTAIN + self.body_fast * (1.0 - BODY_SUSTAIN);
         self.wash_env *= self.wash_coef;
         self.bloom *= self.bloom_coef;
@@ -421,9 +487,8 @@ impl Crash {
             let mut sum = 0.0;
             for k in 0..MODE_COUNT {
                 // Blooming modes start under their final level and rise as `bloom` falls.
-                let bloom = 1.0 - self.mode_bloom[k] * self.bloom;
-                let drive = (hit + self.mode_env[k]) * bloom;
-                sum += self.modes[k].process(white * drive * self.mode_gain[k]);
+                let drive = (hit + self.mode_env[k]) * (1.0 - self.mode_bloom[k] * bloom);
+                sum += self.modes[k].process(white * drive * self.hit_gain[k]);
                 self.mode_env[k] *= self.mode_env_coef[k];
             }
             let sum = self.mode_hp.iter_mut().fold(sum, |x, hp| hp.process(x));
@@ -622,6 +687,52 @@ mod tests {
         render(&mut crash, 4_800, 0.6, 0.0, 0.0);
         // ~+11 dB by 100 ms (blooming from -13 dB while the decay starts).
         assert!(wash_amp(&crash) > 3.0 * early);
+    }
+
+    /// RMS frequency (the spectrum's second moment): independent of the gain.
+    fn brightness(x: &[f32]) -> f32 {
+        let power: f32 = x.iter().map(|s| s * s).sum();
+        let diff: f32 = x.windows(2).map(|w| (w[1] - w[0]).powi(2)).sum();
+        SR / std::f32::consts::TAU * (diff / power).sqrt()
+    }
+
+    fn hit(velocity: f32, abrasive: f32) -> Vec<f32> {
+        let mut crash = Crash::new(SR);
+        crash.trigger(velocity);
+        render(&mut crash, 2 * SR as usize, 0.5, abrasive, 0.0)
+    }
+
+    #[test]
+    fn full_velocity_is_the_reference_tone() {
+        let mut crash = Crash::new(SR);
+        crash.trigger(1.0);
+        let gains = crash.hit_gain.iter().zip(&crash.mode_gain);
+        assert!(gains.into_iter().all(|(h, g)| (h - g).abs() < 1e-6 * g));
+        let tilts = crash.body_tilt.iter().chain(&crash.wash_tilt);
+        assert!(tilts.into_iter().all(|t| (t - 1.0).abs() < 1e-6));
+        assert_eq!(crash.decay_scale, 1.0);
+    }
+
+    #[test]
+    fn softer_hits_are_darker() {
+        for abrasive in [0.0, 1.0] {
+            let [soft, normal, hard] =
+                [0.25, 0.7, 1.0].map(|v| brightness(&hit(v, abrasive)[..SR as usize / 2]));
+            println!("abrasive {abrasive}: {soft:.0} < {normal:.0} < {hard:.0} Hz");
+            assert!(soft < normal && normal < hard);
+            assert!(hard > 1.2 * soft);
+        }
+    }
+
+    #[test]
+    fn softer_hits_fade_sooner() {
+        // Tail against head, so the velocity gain cancels out.
+        let sustain = |velocity: f32| {
+            let x = hit(velocity, 0.0);
+            rms(&x[SR as usize..]) / rms(&x[..SR as usize / 10])
+        };
+        let (soft, hard) = (sustain(0.25), sustain(1.0));
+        assert!(hard > 1.5 * soft, "{hard} vs {soft}");
     }
 
     #[test]

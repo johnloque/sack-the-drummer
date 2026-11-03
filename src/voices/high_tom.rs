@@ -5,7 +5,7 @@
 
 use super::tom::{decay_coef, exp_map, triangle, Tom, Tuning};
 
-const TUNING: Tuning = Tuning {
+pub(super) const TUNING: Tuning = Tuning {
     pitch_hz: 170.0,
     // ~2.3 Hz of beating, heard on the reference as a slow swell around 400 ms.
     head2_ratio: 1.0135,
@@ -210,5 +210,36 @@ mod tests {
         let tail = &out[SR as usize / 4..];
         let lagged: f32 = tail[period..].iter().zip(tail).map(|(a, b)| a * b).sum();
         assert!(lagged > 0.6 * energy(tail), "{lagged} vs {}", energy(tail));
+    }
+
+    /// RMS frequency (the spectrum's second moment): independent of the gain.
+    fn brightness(x: &[f32]) -> f32 {
+        let power: f32 = x.iter().map(|s| s * s).sum();
+        let diff: f32 = x.windows(2).map(|w| (w[1] - w[0]).powi(2)).sum();
+        SR / std::f32::consts::TAU * (diff / power).sqrt()
+    }
+
+    fn hit(velocity: f32) -> Vec<f32> {
+        let mut tom = HighTom::new(SR);
+        tom.trigger(velocity);
+        render(&mut tom, SR as usize / 2, 0.4, 0.5, 0.0)
+    }
+
+    #[test]
+    fn harder_hits_brighten_the_body() {
+        // After the stick: the membrane modes, not the attack noise.
+        let body = |velocity: f32| brightness(&hit(velocity)[(0.030 * SR) as usize..]);
+        let [soft, normal, hard] = [0.25, 0.7, 1.0].map(body);
+        println!("body: {soft:.0} < {normal:.0} < {hard:.0} Hz");
+        assert!(soft < normal && normal < hard);
+    }
+
+    #[test]
+    fn accent_stands_out_through_the_tanh() {
+        // RMS over the first 100 ms: the peak depends on how attack and note line up.
+        let level = |v: f32| energy(&hit(v)[..(0.1 * SR) as usize]).sqrt();
+        let db = 20.0 * (level(1.0) / level(0.7)).log10();
+        println!("accent +{db:.1} dB");
+        assert!(db > 2.0);
     }
 }

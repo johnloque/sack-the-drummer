@@ -65,6 +65,18 @@ const DETONATE_MAX_INDEX: f32 = 2.5;
 const DRIVE_MAX_GAIN: f32 = 20.0;
 const DRIVE_MAX_BIAS: f32 = 0.3;
 
+/// A full-velocity hit is the reference kick. Softer hits:
+/// - sweep less: the head's tension, hence its pitch, rises with the square of
+///   its displacement, so the sweep depth follows `v^VEL_PITCH_EXP` (softened
+///   from 2 so normal hits keep some punch);
+/// - lose the round "poc" partial, which follows `v^VEL_MODE_EXP`;
+/// - saturate less: the shaper sees `v^VEL_DRIVE_SHARE` of the velocity and the
+///   rest is applied after it, so the accent still sounds louder through the
+///   tanh, even at full Drive.
+const VEL_PITCH_EXP: f32 = 1.5;
+const VEL_MODE_EXP: f32 = 1.0;
+const VEL_DRIVE_SHARE: f32 = 0.5;
+
 /// Below this the envelopes are inaudible (-80 dB) and the voice goes idle.
 const SILENCE: f32 = 1e-4;
 
@@ -81,6 +93,12 @@ pub struct Kick {
 
     active: bool,
     velocity: f32,
+    /// Velocity tone of the current hit: pitch sweep depth, "poc" partial gain,
+    /// and the velocity gain before and after the shaper.
+    sweep_depth: f32,
+    mode_gain: f32,
+    drive_in: f32,
+    drive_out: f32,
     phase: f32,
     prev_osc: f32,
     mode_phases: [f32; MODES.len()],
@@ -114,6 +132,10 @@ impl Kick {
             body_attack_step: 0.0,
             active: false,
             velocity: 0.0,
+            sweep_depth: 1.0,
+            mode_gain: 1.0,
+            drive_in: 0.0,
+            drive_out: 0.0,
             phase: 0.0,
             prev_osc: 0.0,
             mode_phases: [0.0; MODES.len()],
@@ -170,6 +192,10 @@ impl Kick {
     pub fn trigger(&mut self, velocity: f32) {
         self.active = true;
         self.velocity = velocity;
+        self.sweep_depth = velocity.powf(VEL_PITCH_EXP);
+        self.mode_gain = velocity.powf(VEL_MODE_EXP);
+        self.drive_in = velocity.powf(VEL_DRIVE_SHARE);
+        self.drive_out = velocity.powf(1.0 - VEL_DRIVE_SHARE);
         self.phase = 0.0;
         self.prev_osc = 0.0;
         self.mode_phases = [0.0; MODES.len()];
@@ -194,8 +220,9 @@ impl Kick {
             return 0.0;
         }
 
-        // Pitch: f(t) = f_end + (f_start - f_end) * e^(-t / tau_p)
-        let freq = PITCH_END_HZ + (PITCH_START_HZ - PITCH_END_HZ) * self.pitch_env;
+        // Pitch: f(t) = f_end + (f_start - f_end) * depth * e^(-t / tau_p)
+        let freq =
+            PITCH_END_HZ + (PITCH_START_HZ - PITCH_END_HZ) * self.sweep_depth * self.pitch_env;
         self.pitch_env *= self.pitch_coef;
         let phase_inc = TAU * freq / self.sample_rate;
 
@@ -218,7 +245,7 @@ impl Kick {
 
         // Higher partials follow the same pitch drop but die out faster.
         for (k, &(ratio, amp, decay_ratio)) in MODES.iter().enumerate() {
-            body += self.mode_phases[k].sin() * amp * ramp * self.mode_envs[k];
+            body += self.mode_phases[k].sin() * amp * self.mode_gain * ramp * self.mode_envs[k];
             self.mode_phases[k] = (self.mode_phases[k] + phase_inc * ratio) % TAU;
             self.mode_envs[k] *= decay_coef(decay_s * decay_ratio, self.sample_rate);
         }
@@ -244,7 +271,8 @@ impl Kick {
         let slap = self.slap_filter.process(white) * self.slap_env * SLAP_LEVEL * self.velocity;
         self.slap_env *= self.slap_coef;
 
-        let out = self.dc.process(drive_shaper((body + beater + slap) * self.velocity, drive));
+        let shaped = drive_shaper((body + beater + slap) * self.drive_in, drive) * self.drive_out;
+        let out = self.dc.process(shaped);
 
         if self.ring_env < SILENCE && self.slap_env < SILENCE {
             self.active = false;
@@ -326,6 +354,54 @@ mod tests {
         let early = downs[1] - downs[0];
         let late = downs[downs.len() - 1] - downs[downs.len() - 2];
         assert!((early as f32) < 0.85 * late as f32, "early {early} vs late {late}");
+    }
+
+    fn peak(x: &[f32]) -> f32 {
+        x.iter().fold(0.0f32, |m, s| m.max(s.abs()))
+    }
+
+    #[test]
+    fn full_velocity_is_the_reference_tone() {
+        let mut kick = Kick::new(SR);
+        kick.trigger(1.0);
+        let tone = [kick.sweep_depth, kick.mode_gain, kick.drive_in, kick.drive_out];
+        assert_eq!(tone, [1.0; 4]);
+    }
+
+    #[test]
+    fn softer_hits_start_lower() {
+        // Mean pitch of the fundamental over the first 10 ms, from its phase (the
+        // beater and slap noise blur the output's zero crossings).
+        let early_hz = |velocity: f32| {
+            let mut kick = Kick::new(SR);
+            kick.trigger(velocity);
+            let n = (0.010 * SR) as usize;
+            let mut turns = 0.0;
+            for _ in 0..n {
+                let before = kick.phase;
+                kick.next_sample(0.4, 0.0, 0.0);
+                turns += (kick.phase - before).rem_euclid(TAU) / TAU;
+            }
+            turns * SR / n as f32
+        };
+        let [soft, normal, hard] = [0.25, 0.7, 1.0].map(early_hz);
+        println!("first 10 ms: {soft:.0} < {normal:.0} < {hard:.0} Hz");
+        assert!(soft < normal && normal < hard);
+        assert!(hard > 1.4 * soft);
+    }
+
+    #[test]
+    fn accent_stands_out_through_the_shaper() {
+        for (drive, min_db) in [(0.0, 2.0), (1.0, 1.5)] {
+            let level = |velocity: f32| {
+                let mut kick = Kick::new(SR);
+                kick.trigger(velocity);
+                peak(&render(&mut kick, SR as usize / 4, 0.4, drive, 0.0))
+            };
+            let db = 20.0 * (level(1.0) / level(0.7)).log10();
+            println!("drive {drive}: accent +{db:.1} dB");
+            assert!(db > min_db);
+        }
     }
 
     #[test]

@@ -270,4 +270,20 @@ mod tests {
         };
         assert!(sub_energy(1.0) > 10.0 * sub_energy(0.0));
     }
+
+    #[test]
+    fn accent_stands_out_through_the_tanh() {
+        // RMS over the first 100 ms: the peak depends on how attack and note line up.
+        let level = |velocity: f32| {
+            let mut tom = LowTom::new(SR);
+            tom.trigger(velocity);
+            energy(&render(&mut tom, (0.1 * SR) as usize, 0.5, 0.5, 0.0)).sqrt()
+        };
+        // The low tom's tanh runs deep (drive 3) and the louder modes of a hard hit
+        // push it further: well under the 3.1 dB of a linear gain, but above the
+        // +0.8 dB it gave before the velocity split.
+        let db = 20.0 * (level(1.0) / level(0.7)).log10();
+        println!("accent +{db:.1} dB");
+        assert!(db > 1.3);
+    }
 }
