@@ -5,6 +5,7 @@ use std::sync::Arc;
 
 pub mod engine;
 pub mod fx;
+pub mod groove;
 pub mod params;
 pub mod sequencer;
 pub mod voices;
@@ -12,6 +13,7 @@ pub mod voices;
 use params::SackParams;
 use sequencer::{pattern_for_note, pattern_step, StepClock, NUM_STEPS};
 use engine::Engine;
+use groove::Groove;
 
 /// Number of drum voices. Each voice gets its own stereo aux output.
 pub const NUM_VOICES: usize = 8;
@@ -36,6 +38,7 @@ pub struct SackTheDrummer {
     params: Arc<SackParams>,
     sample_rate: f32,
     clock: StepClock,
+    groove: Groove,
     engine: Engine,
     /// Pattern step currently playing (0..16), or -1 when the transport is stopped.
     /// Written by the audio thread, read by the GUI playhead in Phase 4.
@@ -48,6 +51,7 @@ impl Default for SackTheDrummer {
             params: Arc::new(SackParams::default()),
             sample_rate: 44_100.0,
             clock: StepClock::default(),
+            groove: Groove::default(),
             engine: Engine::new(44_100.0),
             playhead: Arc::new(AtomicI8::new(-1)),
         }
@@ -93,15 +97,18 @@ impl Plugin for SackTheDrummer {
         &mut self,
         _audio_io_layout: &AudioIOLayout,
         buffer_config: &BufferConfig,
-        _context: &mut impl InitContext<Self>,
+        context: &mut impl InitContext<Self>,
     ) -> bool {
         self.sample_rate = buffer_config.sample_rate;
         self.engine.set_sample_rate(self.sample_rate);
+        // Every hit is scheduled this late, so humanized ones can also be early.
+        context.set_latency_samples(groove::latency_samples(self.sample_rate));
         true
     }
 
     fn reset(&mut self) {
         self.clock.reset();
+        self.groove.reset();
         self.engine.reset();
         self.playhead.store(-1, Ordering::Relaxed);
     }
@@ -140,7 +147,7 @@ impl Plugin for SackTheDrummer {
                     }
                     self.render(buffer, aux, rendered..offset);
                     rendered = offset;
-                    self.fire_step(pattern_step(abs_16th));
+                    self.fire_step(pattern_step(abs_16th), samples_per_16th as f32);
                 }
             }
             None => {
@@ -169,7 +176,7 @@ impl SackTheDrummer {
         }
     }
 
-    fn fire_step(&mut self, step: usize) {
+    fn fire_step(&mut self, step: usize, samples_per_16th: f32) {
         debug_assert!(step < NUM_STEPS);
         self.playhead.store(step as i8, Ordering::Relaxed);
 
@@ -180,9 +187,15 @@ impl SackTheDrummer {
         } else {
             NORMAL_VELOCITY
         };
+        let swing = self.params.swing.value();
+        let randomness = self.params.randomness.value();
+        self.groove.next_step();
         for voice in 0..NUM_VOICES {
             if bank.is_step_on(pattern, voice, step) {
-                self.engine.trigger(voice, velocity);
+                let delay =
+                    self.groove.delay(step, swing, randomness, samples_per_16th, self.sample_rate);
+                let velocity = self.groove.velocity(velocity, randomness);
+                self.engine.schedule(voice, velocity, delay);
             }
         }
     }

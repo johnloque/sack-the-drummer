@@ -4,7 +4,8 @@
 //! `cargo run --release --example render_patterns` writes mono 48 kHz 16-bit WAV
 //! files of the Master mix (left channel; all voices at their default -6 dB Level,
 //! then 6 dB of headroom) to `target/renders/patterns/`, then the rock beat through
-//! a few global FX settings and sweeps to `target/renders/fx/`.
+//! a few global FX settings and sweeps to `target/renders/fx/`, and a few beats
+//! swung and humanized by the plugin's Groove to `target/renders/groove/`.
 //!
 //! Each row is one voice over a 16-step bar: `X` an accent (velocity 1.0), `x` a
 //! normal hit (0.7), `.` a rest; spaces only group the beats. A row can also set
@@ -17,6 +18,7 @@ mod common;
 use nih_plug::prelude::FloatParam;
 use sack_the_drummer::params::SackParams;
 use sack_the_drummer::engine::Engine;
+use sack_the_drummer::groove::{latency_samples, Groove as Humanizer};
 use sack_the_drummer::voices::{
     CRASH, HIGH_TOM, HIHAT, KICK, LOW_TOM, RIDE, SNARE, TAMBOURINE,
 };
@@ -304,6 +306,37 @@ const FX_TAKES: &[FxTake] = &[
     },
 ];
 
+/// Swing and Randomness, as the plugin's Groove plays them.
+#[derive(Clone, Copy)]
+struct Feel {
+    swing: f32,
+    randomness: f32,
+}
+
+struct GrooveTake {
+    name: &'static str,
+    /// Index into `GROOVES`.
+    groove: usize,
+    feel: Feel,
+}
+
+const fn take(name: &'static str, groove: usize, swing: f32, randomness: f32) -> GrooveTake {
+    GrooveTake {
+        name,
+        groove,
+        feel: Feel { swing, randomness },
+    }
+}
+
+const GROOVE_TAKES: &[GrooveTake] = &[
+    take("01_rock_rigid", 0, 0.0, 0.0),
+    take("02_rock_humanized_half", 0, 0.0, 0.5),
+    take("03_rock_humanized_full", 0, 0.0, 1.0),
+    take("04_disco_light_swing", 1, 0.33, 0.3),
+    take("05_ride_shuffle", 2, 0.67, 0.4),
+    take("06_punk_sloppy", 3, 0.0, 1.0),
+];
+
 /// The voice's Level and its 3 knobs, in the parameter order.
 fn controls(p: &SackParams, voice: usize) -> [&FloatParam; 4] {
     match voice {
@@ -370,7 +403,8 @@ fn parse(steps: &str) -> [Option<f32>; 16] {
     out
 }
 
-fn render(groove: &Groove, automate: Automation) -> Vec<f32> {
+/// Plays the groove straight on the grid, or through the plugin's Groove with `feel`.
+fn render(groove: &Groove, automate: Automation, feel: Option<Feel>) -> Vec<f32> {
     let params = SackParams::default();
     // Outside a host nothing initializes the smoothers: start them on the defaults.
     for voice in 0..NUM_VOICES {
@@ -390,6 +424,7 @@ fn render(groove: &Groove, automate: Automation) -> Vec<f32> {
         param.smoothed.reset(param.value());
     }
     let mut engine = Engine::new(SR);
+    let mut humanizer = Humanizer::default();
     let step_s = 60.0 / groove.bpm as f64 / 4.0;
     let mut samples = Vec::new();
     let next_frame = |engine: &mut Engine, samples: &mut Vec<f32>| {
@@ -400,13 +435,23 @@ fn render(groove: &Groove, automate: Automation) -> Vec<f32> {
     for (b, bar) in groove.bars.iter().enumerate() {
         let rows: Vec<_> = bar.iter().map(|r| (r, parse(r.steps))).collect();
         for step in 0..16 {
+            humanizer.next_step();
             for (row, hits) in &rows {
                 if let Some(velocity) = hits[step] {
                     let knobs = controls(&params, row.voice);
                     for &(knob, value) in row.knobs {
                         knobs[knob + 1].smoothed.reset(value);
                     }
-                    engine.trigger(row.voice, velocity);
+                    match feel {
+                        Some(Feel { swing, randomness }) => {
+                            let samples_per_16th = (step_s * SR as f64) as f32;
+                            let delay =
+                                humanizer.delay(step, swing, randomness, samples_per_16th, SR);
+                            let velocity = humanizer.velocity(velocity, randomness);
+                            engine.schedule(row.voice, velocity, delay);
+                        }
+                        None => engine.trigger(row.voice, velocity),
+                    }
                 }
             }
             // Step boundaries from the start, so the tempo never drifts.
@@ -419,13 +464,17 @@ fn render(groove: &Groove, automate: Automation) -> Vec<f32> {
     for _ in 0..(TAIL_S * SR) as usize {
         next_frame(&mut engine, &mut samples);
     }
+    if feel.is_some() {
+        // What the host's latency compensation does: back on the grid.
+        samples.drain(..latency_samples(SR) as usize);
+    }
     samples
 }
 
 fn main() -> std::io::Result<()> {
     let dir = common::out_dir("patterns")?;
     for groove in GROOVES {
-        let samples = render(groove, |_, _| {});
+        let samples = render(groove, |_, _| {}, None);
         let peak = common::write_wav(&dir.join(format!("{}.wav", groove.name)), &samples)?;
         println!(
             "{:<26} {:>3} BPM  {} bars  peak {peak:+.1} dBFS",
@@ -438,10 +487,22 @@ fn main() -> std::io::Result<()> {
 
     let dir = common::out_dir("fx")?;
     for take in FX_TAKES {
-        let samples = render(&GROOVES[0], take.automate);
+        let samples = render(&GROOVES[0], take.automate, None);
         let peak = common::write_wav(&dir.join(format!("{}.wav", take.name)), &samples)?;
         println!("{:<26} peak {peak:+.1} dBFS", take.name);
     }
-    println!("\nWrote {} files to {}", FX_TAKES.len(), dir.display());
+    println!("\nWrote {} files to {}\n", FX_TAKES.len(), dir.display());
+
+    let dir = common::out_dir("groove")?;
+    for take in GROOVE_TAKES {
+        let groove = &GROOVES[take.groove];
+        let samples = render(groove, |_, _| {}, Some(take.feel));
+        let peak = common::write_wav(&dir.join(format!("{}.wav", take.name)), &samples)?;
+        println!(
+            "{:<26} swing {:.2} randomness {:.2}  peak {peak:+.1} dBFS",
+            take.name, take.feel.swing, take.feel.randomness
+        );
+    }
+    println!("\nWrote {} files to {}", GROOVE_TAKES.len(), dir.display());
     Ok(())
 }

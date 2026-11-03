@@ -18,7 +18,7 @@
   - [x] Implement Cymbals (Crash: Grit-Buffer, Ride: Chop) & Tambourine/Shaker (Jangle/Rattle-Rust) DSP models.
   - [ ] Implement Global FX chain (HPF/LPF, Saturation, Clipper, Room ambience, Groove, Artillery).
   - [ ] Realism layer (always optional: every control at 0% keeps the rigid, dry TR-707 machine).
-    - [ ] Audit velocity -> timbre mapping per voice (Kick, Crash, Ride first): velocity must shape the tone, not only the gain.
+    - [x] Audit velocity -> timbre mapping per voice (Kick, Crash, Ride first): velocity must shape the tone, not only the gain.
     - [ ] Groove: Swing + Humanize on 3 axes (micro-timing, velocity, per-hit timbre variation as the synthesis "round robin": seeded jitter on pitch/decay/filter at each trigger).
     - [ ] Kit stereo image / Overheads on the Master bus: fixed kit geometry -> per-voice pan + inter-mic delays, one global amount knob. Mic bleed (Master only, individual outs stay clean) may share the same geometric model.
     - [ ] Snare sympathetic buzz: snare wires excited by Kick and Toms hits.

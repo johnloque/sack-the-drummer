@@ -58,7 +58,9 @@ The plugin synthesizes 8 distinct physical drum channels. Each channel exposes t
 ## 4. Global FX & Humanization
 - **Master Filters:** High-Pass Filter (HPF) and Low-Pass Filter (LPF).
 - **Saturation:** Global wave-shaper/clipper for final rave crunch.
-- **Groove:** Swing factor combined with micro-timing randomness.
+- **Groove:** two independent controls.
+  - `Swing`: fixed delay of the off 16ths (straight at 0%, triplet feel at ~67%).
+  - `Randomness`: humanization of timing (ahead of and behind the beat), velocity and per-hit timbre.
 - **Artillery:** Macro control mapping velocity, accent dynamics, and soft saturation to transition from a muted beat to an aggressive, heavy-hitting live punk drummer.
 
 ## 5. Sequencer & Pattern Control
