@@ -15,7 +15,7 @@
 //! freezes micro-windows of the crash and loops them erratically.
 
 use super::cymbal::{FmCluster, Grain};
-use super::{asym_tanh, BandPass, DcBlocker, HighPass, Noise, Resonator, Stick};
+use super::{asym_tanh, BandPass, DcBlocker, HighPass, Noise, Resonator, Stick, Variation};
 
 // ---- Modes (clean metal) -------------------------------------------------------------
 
@@ -146,6 +146,17 @@ const VEL_DECAY_EXP: f32 = 0.3;
 /// Keeps the tilt finite on a near-silent hit.
 const MIN_VELOCITY: f32 = 0.05;
 
+// ---- Humanized hits ----------------------------------------------------------------
+
+/// `Variation`, unit deviation at full Randomness: the whole cymbal (modes,
+/// formants, FM cluster) shifts by a few cents and the decay by a few percent.
+/// `tone` is where the stick lands: on the edge the whole plate crashes, darker
+/// and wider, on the bow it stays brighter, so it tilts the spectrum like a
+/// softer hit, by `6 * VAR_TILT` dB per octave per unit.
+const VAR_PITCH_CENTS: f32 = 10.0;
+const VAR_DECAY: f32 = 0.08;
+const VAR_TILT: f32 = 0.3;
+
 // ---- Abrasiveness ------------------------------------------------------------------
 
 /// Bit depth relative to the envelope, from nearly clean to crushed.
@@ -189,8 +200,10 @@ pub struct Crash {
     crush_levels: f32,
 
     active: bool,
-    /// Decay time scale of the current hit (`v^VEL_DECAY_EXP`).
+    /// Decay time scale of the current hit (velocity and variation).
     decay_scale: f32,
+    /// Pitch ratio the modes, formants and cluster are tuned to.
+    pitch_ratio: f32,
     velocity: f32,
     ramp: f32,
     wash_env: f32,
@@ -254,6 +267,7 @@ impl Crash {
             crush_levels: 0.0,
             active: false,
             decay_scale: 1.0,
+            pitch_ratio: 1.0,
             velocity: 0.0,
             ramp: 0.0,
             wash_env: 0.0,
@@ -323,10 +337,10 @@ impl Crash {
         self.hit_gain = self.mode_gain;
     }
 
-    /// Tilts the modes and formants for a hit at `velocity` (128 exponentials,
-    /// once per hit), keeping their power.
-    fn set_velocity_tone(&mut self, velocity: f32) {
-        let slope = VEL_TILT * (velocity.max(MIN_VELOCITY) - 1.0);
+    /// Tilts the modes and formants for a hit at `velocity` landing at `tone`
+    /// (128 exponentials, once per hit), keeping their power.
+    fn set_hit_tone(&mut self, velocity: f32, tone: f32) {
+        let slope = VEL_TILT * (velocity.max(MIN_VELOCITY) - 1.0) - VAR_TILT * tone;
         let mut power = 0.0;
         for k in 0..MODE_COUNT {
             let g = self.mode_gain[k] * (slope * self.mode_log_hz[k]).exp();
@@ -360,21 +374,28 @@ impl Crash {
         for hp in self.mode_hp.iter_mut() {
             hp.set(MODE_HP_HZ, sample_rate);
         }
-        for k in 0..MODE_COUNT {
-            self.modes[k].set(self.mode_hz[k], self.mode_ring[k], sample_rate);
-        }
-        self.cluster.set(CLUSTER_HZ, CLUSTER_DRIFT_HZ, sample_rate);
+        self.tune();
         self.grain.set_sample_rate(sample_rate);
         self.stick.set_sample_rate(sample_rate);
-        for (bp, &(hz, q, _)) in self.body.iter_mut().zip(&BODY_FORMANTS) {
-            bp.set(hz, q, sample_rate);
-        }
-        for (bp, &(hz, q, _)) in self.wash.iter_mut().zip(&WASH_FORMANTS) {
-            bp.set(hz, q, sample_rate);
-        }
         self.dc.set_sample_rate(sample_rate);
         self.grit_fade = ((GRIT_FADE_S * sample_rate) as usize).max(1);
         self.control_counter = 0;
+    }
+
+    /// Tunes the modes, formants and FM cluster to `pitch_ratio`. None of them
+    /// clears its state, so a ringing cymbal can be retuned by a new hit.
+    fn tune(&mut self) {
+        let (sr, ratio) = (self.sample_rate, self.pitch_ratio);
+        for k in 0..MODE_COUNT {
+            self.modes[k].set(self.mode_hz[k] * ratio, self.mode_ring[k], sr);
+        }
+        self.cluster.set(CLUSTER_HZ.map(|hz| hz * ratio), CLUSTER_DRIFT_HZ, sr);
+        for (bp, &(hz, q, _)) in self.body.iter_mut().zip(&BODY_FORMANTS) {
+            bp.set(hz * ratio, q, sr);
+        }
+        for (bp, &(hz, q, _)) in self.wash.iter_mut().zip(&WASH_FORMANTS) {
+            bp.set(hz * ratio, q, sr);
+        }
     }
 
     pub fn reset(&mut self) {
@@ -396,16 +417,28 @@ impl Crash {
         self.out_level = 0.0;
     }
 
-    /// Strikes the cymbal again: the filters keep ringing, the envelopes restart
-    /// from the current level so a re-hit adds to the wash.
+    /// Strikes the cymbal again: a machine hit. The filters keep ringing, the
+    /// envelopes restart from the current level so a re-hit adds to the wash.
     pub fn trigger(&mut self, velocity: f32) {
+        self.trigger_with(velocity, Variation::NONE);
+    }
+
+    /// Strikes the cymbal again with a humanized hit's deviations.
+    pub fn trigger_with(&mut self, velocity: f32, variation: Variation) {
         if !self.active {
             self.ramp = 0.0;
         }
         self.active = true;
         self.velocity = velocity;
-        self.decay_scale = velocity.max(MIN_VELOCITY).powf(VEL_DECAY_EXP);
-        self.set_velocity_tone(velocity);
+        self.decay_scale = velocity.max(MIN_VELOCITY).powf(VEL_DECAY_EXP)
+            * (1.0 + VAR_DECAY * variation.decay).max(0.5);
+        self.set_hit_tone(velocity, variation.tone);
+        let ratio = (VAR_PITCH_CENTS * variation.pitch / 1200.0).exp2();
+        // ~140 coefficients: only when the pitch moves.
+        if ratio != self.pitch_ratio {
+            self.pitch_ratio = ratio;
+            self.tune();
+        }
         self.wash_env = 1.0;
         self.bloom = 1.0;
         self.body_fast = 1.0;
@@ -711,6 +744,40 @@ mod tests {
         let tilts = crash.body_tilt.iter().chain(&crash.wash_tilt);
         assert!(tilts.into_iter().all(|t| (t - 1.0).abs() < 1e-6));
         assert_eq!(crash.decay_scale, 1.0);
+    }
+
+    #[test]
+    fn machine_hits_ignore_variation() {
+        let mut plain = Crash::new(SR);
+        let mut varied = Crash::new(SR);
+        plain.trigger(0.7);
+        varied.trigger_with(0.7, Variation::NONE);
+        let a = render(&mut plain, 4_800, 0.5, 0.3, 0.2);
+        assert_eq!(a, render(&mut varied, 4_800, 0.5, 0.3, 0.2));
+    }
+
+    #[test]
+    fn edge_hits_are_darker_than_bow_hits() {
+        let tone_hit = |tone: f32| {
+            let mut crash = Crash::new(SR);
+            crash.trigger_with(1.0, Variation { tone, ..Variation::NONE });
+            brightness(&render(&mut crash, SR as usize / 2, 0.5, 0.0, 0.0))
+        };
+        let (edge, bow) = (tone_hit(1.0), tone_hit(-1.0));
+        println!("edge {edge:.0} Hz < bow {bow:.0} Hz");
+        assert!(bow > 1.05 * edge);
+    }
+
+    #[test]
+    fn variation_retunes_the_cymbal() {
+        let mut crash = Crash::new(SR);
+        crash.trigger_with(1.0, Variation { pitch: 1.0, decay: 1.0, tone: 0.0 });
+        let cents = 1200.0 * crash.pitch_ratio.log2();
+        assert!((cents - VAR_PITCH_CENTS).abs() < 0.01, "{cents} cents");
+        assert!(crash.decay_scale > 1.0);
+        // A machine hit tunes it back.
+        crash.trigger(1.0);
+        assert_eq!(crash.pitch_ratio, 1.0);
     }
 
     #[test]

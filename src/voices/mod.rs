@@ -37,6 +37,27 @@ pub const CRASH: usize = 5;
 pub const RIDE: usize = 6;
 pub const TAMBOURINE: usize = 7;
 
+/// Per-hit deviations of a humanized hit, at unit variance times Randomness (all
+/// 0 for a machine hit). Each voice maps them to its own depths:
+/// - `pitch`: a few cents, where the stick loads the head's tension;
+/// - `decay`: a few percent of ring time (hand, head settling);
+/// - `tone`: where the stick lands (centre / edge, bow / edge), which modes it
+///   excites: the largest change from hit to hit.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct Variation {
+    pub pitch: f32,
+    pub decay: f32,
+    pub tone: f32,
+}
+
+impl Variation {
+    pub const NONE: Self = Self {
+        pitch: 0.0,
+        decay: 0.0,
+        tone: 0.0,
+    };
+}
+
 pub struct Voices {
     pub kick: Kick,
     pub snare: Snare,
@@ -84,16 +105,16 @@ impl Voices {
         self.tambourine.reset();
     }
 
-    pub fn trigger(&mut self, voice: usize, velocity: f32) {
+    pub fn trigger(&mut self, voice: usize, velocity: f32, variation: Variation) {
         match voice {
-            KICK => self.kick.trigger(velocity),
-            SNARE => self.snare.trigger(velocity),
-            HIHAT => self.hihat.trigger(velocity),
-            HIGH_TOM => self.high_tom.trigger(velocity),
-            LOW_TOM => self.low_tom.trigger(velocity),
-            CRASH => self.crash.trigger(velocity),
-            RIDE => self.ride.trigger(velocity),
-            TAMBOURINE => self.tambourine.trigger(velocity),
+            KICK => self.kick.trigger_with(velocity, variation),
+            SNARE => self.snare.trigger_with(velocity, variation),
+            HIHAT => self.hihat.trigger_with(velocity, variation),
+            HIGH_TOM => self.high_tom.trigger_with(velocity, variation),
+            LOW_TOM => self.low_tom.trigger_with(velocity, variation),
+            CRASH => self.crash.trigger_with(velocity, variation),
+            RIDE => self.ride.trigger_with(velocity, variation),
+            TAMBOURINE => self.tambourine.trigger_with(velocity, variation),
             // Remaining voices land one at a time in Phase 3.
             _ => {}
         }
@@ -417,6 +438,44 @@ pub fn poly_blep(t: f32, dt: f32) -> f32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Voices whose `trigger_with` maps the per-hit `Variation`.
+    const VARIED: [usize; NUM_VOICES] =
+        [KICK, SNARE, HIHAT, HIGH_TOM, LOW_TOM, CRASH, RIDE, TAMBOURINE];
+
+    /// One voice's own output at its default knobs.
+    fn render_one(voices: &mut Voices, voice: usize, n: usize) -> Vec<f32> {
+        (0..n)
+            .map(|_| match voice {
+                KICK => voices.kick.next_sample(0.2, 0.0, 0.0),
+                SNARE => voices.snare.next_sample(0.3, 0.0, 0.0),
+                HIHAT => voices.hihat.next_sample(0.2, 0.0, 0.0),
+                HIGH_TOM => voices.high_tom.next_sample(0.4, 0.5, 0.0),
+                LOW_TOM => voices.low_tom.next_sample(0.5, 0.5, 0.0),
+                CRASH => voices.crash.next_sample(0.5, 0.0, 0.0),
+                RIDE => voices.ride.next_sample(0.5, 0.2, 0.0),
+                TAMBOURINE => voices.tambourine.next_sample(0.5, 0.5, 0.0),
+                _ => unreachable!("no variation on voice {voice}"),
+            })
+            .collect()
+    }
+
+    #[test]
+    fn variation_reaches_every_varied_voice() {
+        let varied = Variation {
+            pitch: 1.0,
+            decay: 1.0,
+            tone: 1.0,
+        };
+        for voice in VARIED {
+            let hit = |variation: Variation| {
+                let mut voices = Voices::new(48_000.0);
+                voices.trigger(voice, 1.0, variation);
+                render_one(&mut voices, voice, 4_800)
+            };
+            assert_ne!(hit(Variation::NONE), hit(varied), "voice {voice} ignores its variation");
+        }
+    }
 
     #[test]
     fn band_pass_passes_center_and_rejects_far_bands() {

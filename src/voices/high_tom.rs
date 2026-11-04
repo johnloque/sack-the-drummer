@@ -4,6 +4,7 @@
 //! ratio sweeps down with the hit and makes the overtones scream.
 
 use super::tom::{decay_coef, exp_map, triangle, Tom, Tuning};
+use super::Variation;
 
 pub(super) const TUNING: Tuning = Tuning {
     pitch_hz: 170.0,
@@ -75,12 +76,18 @@ impl HighTom {
         self.sync_prev = 0.0;
     }
 
+    /// A machine hit.
     pub fn trigger(&mut self, velocity: f32) {
+        self.trigger_with(velocity, Variation::NONE);
+    }
+
+    /// A humanized hit.
+    pub fn trigger_with(&mut self, velocity: f32, variation: Variation) {
         if !self.tom.is_active() {
             self.sync_phase = 0.0;
             self.sync_prev = 0.0;
         }
-        self.tom.trigger(velocity);
+        self.tom.trigger_with(velocity, variation);
         self.sweep_env = 1.0;
     }
 

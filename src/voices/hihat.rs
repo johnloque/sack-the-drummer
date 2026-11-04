@@ -7,7 +7,7 @@
 
 use std::f32::consts::TAU;
 
-use super::{blep_square, BandPass, HighPass, Noise};
+use super::{blep_square, BandPass, HighPass, Noise, Variation};
 
 // ---- Metallic cluster --------------------------------------------------------
 
@@ -87,6 +87,14 @@ const VEL_DECAY_EXP: f32 = 0.3;
 const VEL_ATTACK_EXP: f32 = 0.5;
 /// Keeps the attack finite on a near-silent hit.
 const MIN_VELOCITY: f32 = 0.05;
+/// Humanized hits (`Variation`, unit deviation at full Randomness): the cluster
+/// and its filters shift by a few cents, the ring time by a few percent (the
+/// foot never holds the pedal quite the same), and `tone` is the part of the
+/// stick that lands: the tip on the top ticks bright, the shoulder on the edge
+/// is fuller and darker, so the whole filter chain glides by up to this much.
+const VAR_PITCH_CENTS: f32 = 10.0;
+const VAR_DECAY: f32 = 0.08;
+const VAR_TONE_OCTAVES: f32 = 0.15;
 /// Attack, linear in Opening squared: a choked hat ticks at once, open plates
 /// bloom (reference at ~70%: -10 dB at 10 ms, peak at 20-40 ms). An instant open
 /// attack sounds like a snare.
@@ -137,6 +145,10 @@ pub struct HiHat {
     velocity: f32,
     /// Decay and attack time scales and high-shelf cut of the current hit.
     decay_scale: f32,
+    /// Humanized deviations of the current hit: cluster pitch ratio and filter
+    /// shift (`tone`).
+    pitch_ratio: f32,
+    tone_shift: f32,
     attack_scale: f32,
     shelf_depth: f32,
     shelf_a: f32,
@@ -195,6 +207,8 @@ impl HiHat {
             active: false,
             velocity: 0.0,
             decay_scale: 1.0,
+            pitch_ratio: 1.0,
+            tone_shift: 1.0,
             attack_scale: 1.0,
             shelf_depth: 0.0,
             shelf_a: 0.0,
@@ -262,13 +276,20 @@ impl HiHat {
         self.hp2.reset();
     }
 
-    /// Restarts the envelope. The oscillators keep running, so a new hit chokes
-    /// the previous one without a click, like a real hi-hat.
+    /// Restarts the envelope: a machine hit. The oscillators keep running, so a
+    /// new hit chokes the previous one without a click, like a real hi-hat.
     pub fn trigger(&mut self, velocity: f32) {
+        self.trigger_with(velocity, Variation::NONE);
+    }
+
+    /// Restarts the envelope with a humanized hit's deviations.
+    pub fn trigger_with(&mut self, velocity: f32, variation: Variation) {
         self.active = true;
         self.velocity = velocity;
         let v = velocity.max(MIN_VELOCITY);
-        self.decay_scale = v.powf(VEL_DECAY_EXP);
+        self.decay_scale = v.powf(VEL_DECAY_EXP) * (1.0 + VAR_DECAY * variation.decay).max(0.5);
+        self.pitch_ratio = (VAR_PITCH_CENTS * variation.pitch / 1200.0).exp2();
+        self.tone_shift = (-VAR_TONE_OCTAVES * variation.tone).exp2();
         self.attack_scale = v.powf(-VEL_ATTACK_EXP);
         self.shelf_depth = VEL_SHELF_DEPTH * (1.0 - velocity.clamp(0.0, 1.0));
         self.ramp = 0.0;
@@ -365,12 +386,12 @@ impl HiHat {
     /// Recomputes oscillator increments, filters and decay from the knobs.
     fn update_coefficients(&mut self, opening: f32, pitch: f32) {
         let sr = self.sample_rate;
-        let ratio = (pitch / 12.0).exp2();
+        let ratio = (pitch / 12.0).exp2() * self.pitch_ratio;
         for (inc, &hz) in self.incs.iter_mut().zip(&CLUSTER_HZ) {
             *inc = hz * ratio / sr;
         }
         let max_hz = MAX_FILTER_RATIO * sr;
-        let brightness = 1.0 - VELOCITY_DARKEN * (1.0 - self.velocity);
+        let brightness = (1.0 - VELOCITY_DARKEN * (1.0 - self.velocity)) * self.tone_shift;
         // Filter setting, blooming from closed towards `opening` after each hit.
         let tone = opening * (1.0 - self.bloom * opening * opening);
         self.bloom *= self.bloom_coef;
@@ -558,6 +579,41 @@ mod tests {
         };
         let (soft, hard) = (rise(0.25), rise(1.0));
         assert!(soft as f32 > 1.3 * hard as f32, "{soft} vs {hard}");
+    }
+
+    #[test]
+    fn machine_hits_ignore_variation() {
+        let mut plain = HiHat::new(SR);
+        let mut varied = HiHat::new(SR);
+        plain.trigger(0.7);
+        varied.trigger_with(0.7, Variation::NONE);
+        let a = render(&mut plain, 4_800, 0.4, 2.0, 0.2);
+        assert_eq!(a, render(&mut varied, 4_800, 0.4, 2.0, 0.2));
+    }
+
+    #[test]
+    fn shoulder_hits_are_darker_than_tip_hits() {
+        let hit = |tone: f32| {
+            let mut hat = HiHat::new(SR);
+            hat.trigger_with(1.0, Variation { tone, ..Variation::NONE });
+            brightness(&render(&mut hat, SR as usize / 10, 0.2, 0.0, 0.0))
+        };
+        let (shoulder, tip) = (hit(1.0), hit(-1.0));
+        println!("shoulder {shoulder:.0} Hz < tip {tip:.0} Hz");
+        assert!(tip > 1.05 * shoulder);
+    }
+
+    #[test]
+    fn variation_shifts_pitch_and_ring_time() {
+        let hit = |pitch: f32, decay: f32| {
+            let mut hat = HiHat::new(SR);
+            hat.trigger_with(1.0, Variation { pitch, decay, tone: 0.0 });
+            hat
+        };
+        let (up, down) = (hit(1.0, 1.0), hit(-1.0, -1.0));
+        let cents = 1200.0 * (up.pitch_ratio / down.pitch_ratio).log2();
+        assert!((cents - 2.0 * VAR_PITCH_CENTS).abs() < 0.01, "{cents} cents");
+        assert!(up.decay_scale > 1.0 && down.decay_scale < 1.0);
     }
 
     #[test]

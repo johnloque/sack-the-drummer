@@ -2,7 +2,7 @@
 //! by damping the membrane modes; `Sub-Mutate` drives a sub-octave square and the
 //! tom into an asymmetrical hard clipper; `Decay` also opens a small room.
 
-use super::blep_square;
+use super::{blep_square, Variation};
 use super::tom::{exp_map, Tom, Tuning};
 
 const TUNING: Tuning = Tuning {
@@ -123,11 +123,17 @@ impl LowTom {
         self.out_level = 0.0;
     }
 
+    /// A machine hit.
     pub fn trigger(&mut self, velocity: f32) {
+        self.trigger_with(velocity, Variation::NONE);
+    }
+
+    /// A humanized hit.
+    pub fn trigger_with(&mut self, velocity: f32, variation: Variation) {
         if !self.tom.is_active() {
             self.odd_cycle = false;
         }
-        self.tom.trigger(velocity);
+        self.tom.trigger_with(velocity, variation);
     }
 
     /// Renders one sample. `decay`, `tension` and `sub_mutate` are normalized 0..1.

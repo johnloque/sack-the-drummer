@@ -195,7 +195,8 @@ impl SackTheDrummer {
                 let delay =
                     self.groove.delay(step, swing, randomness, samples_per_16th, self.sample_rate);
                 let velocity = self.groove.velocity(velocity, randomness);
-                self.engine.schedule(voice, velocity, delay);
+                let variation = self.groove.variation(randomness);
+                self.engine.schedule(voice, velocity, variation, delay);
             }
         }
     }

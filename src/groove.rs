@@ -14,10 +14,13 @@
 //!   `Randomness * TIMING_SD_S`.
 //! - Velocity: `v * (1 + Randomness * VELOCITY_SD * n)`. Velocity shapes every
 //!   voice's tone, so this also varies the timbre from hit to hit.
+//! - Timbre: per-hit pitch, decay and tone deviations at unit variance times
+//!   Randomness, which each voice maps to its own depths. Drawn from their own
+//!   generator, so they leave the timing and velocity sequences unchanged.
 //!
 //! Deterministic (seeded) and allocation-free.
 
-use crate::voices::Noise;
+use crate::voices::{Noise, Variation};
 
 /// Reported to the host: room for the earliest humanized hit.
 pub const LATENCY_S: f32 = 0.024;
@@ -43,6 +46,7 @@ pub struct Groove {
     /// Shared drift, unit variance.
     drift: f32,
     rng: Noise,
+    timbre_rng: Noise,
 }
 
 impl Default for Groove {
@@ -50,6 +54,7 @@ impl Default for Groove {
         Self {
             drift: 0.0,
             rng: Noise::new(0x6772_6f76),
+            timbre_rng: Noise::new(0x7469_6d62),
         }
     }
 }
@@ -96,6 +101,19 @@ impl Groove {
         }
         let n = self.unit();
         (velocity * (1.0 + randomness * VELOCITY_SD * n)).clamp(MIN_VELOCITY, 1.0)
+    }
+
+    /// Timbre deviations of a hit.
+    pub fn variation(&mut self, randomness: f32) -> Variation {
+        if randomness <= 0.0 {
+            return Variation::NONE;
+        }
+        let mut draw = || self.timbre_rng.next_sample() * UNIT_SD * randomness;
+        Variation {
+            pitch: draw(),
+            decay: draw(),
+            tone: draw(),
+        }
     }
 
     /// Unit-variance noise.
@@ -194,6 +212,30 @@ mod tests {
         assert!((mean - 0.7).abs() < 0.01);
         assert!((sd - 0.7 * VELOCITY_SD).abs() < 0.1 * 0.7 * VELOCITY_SD);
         assert!(v.iter().all(|&x| (MIN_VELOCITY..=1.0).contains(&x)));
+    }
+
+    #[test]
+    fn timbre_varies_at_unit_variance_times_randomness() {
+        let mut groove = Groove::default();
+        assert_eq!(groove.variation(0.0), Variation::NONE);
+        let draws: Vec<Variation> = (0..20_000).map(|_| groove.variation(0.5)).collect();
+        for field in [|v: &Variation| v.pitch, |v: &Variation| v.decay, |v: &Variation| v.tone] {
+            let (mean, sd) = mean_sd(&draws.iter().map(field).collect::<Vec<_>>());
+            assert!(mean.abs() < 0.02 && (sd - 0.5).abs() < 0.02, "mean {mean} sd {sd}");
+        }
+    }
+
+    #[test]
+    fn timbre_leaves_timing_unchanged() {
+        let mut plain = Groove::default();
+        let mut varied = Groove::default();
+        for step in 0..64 {
+            plain.next_step();
+            varied.next_step();
+            varied.variation(1.0);
+            let step = step % 16;
+            assert_eq!(plain.delay(step, 0.5, 1.0, T16, SR), varied.delay(step, 0.5, 1.0, T16, SR));
+        }
     }
 
     #[test]

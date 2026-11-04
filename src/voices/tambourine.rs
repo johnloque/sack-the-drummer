@@ -9,7 +9,7 @@
 
 use std::f32::consts::TAU;
 
-use super::{asym_tanh, BandPass, HighPass, Noise, Resonator};
+use super::{asym_tanh, BandPass, HighPass, Noise, Resonator, Variation};
 
 // ---- Energy and collisions -----------------------------------------------------------
 
@@ -75,6 +75,16 @@ const RUST_DRIFT: f32 = 0.3;
 const RUST_CLIP_GAIN: f32 = 3.0;
 const RUST_CLIP_BIAS: f32 = 0.3;
 
+// ---- Humanized hits ------------------------------------------------------------------
+
+/// `Variation`, unit deviation at full Randomness: the jingles shift by a few
+/// cents, the decay by a few percent, and `tone` is how hard the hand shakes the
+/// grains and discs into each other: the collision rate in octaves. The levels
+/// are normalized to the rate, so a denser hit is smoother, not louder.
+const VAR_PITCH_CENTS: f32 = 15.0;
+const VAR_DECAY: f32 = 0.08;
+const VAR_DENSITY_OCTAVES: f32 = 0.4;
+
 const OUTPUT_GAIN: f32 = 1.5;
 const CONTROL_PERIOD: u32 = 16;
 const SILENCE: f32 = 1e-4;
@@ -91,6 +101,11 @@ pub struct Tambourine {
     jingle_tau: f32,
     jingle_norm: f32,
     sand_norm: f32,
+
+    /// Per-hit variation: jingle tuning, decay and collision rate factors.
+    pitch_ratio: f32,
+    decay_scale: f32,
+    density: f32,
 
     active: bool,
     /// Energy when the hit came in, and the hit's own energy it swells up to.
@@ -128,6 +143,9 @@ impl Tambourine {
             jingle_tau: JINGLE_TAU_S.0,
             jingle_norm: 1.0,
             sand_norm: 1.0,
+            pitch_ratio: 1.0,
+            decay_scale: 1.0,
+            density: 1.0,
             active: false,
             swell_from: 0.0,
             swell_to: 0.0,
@@ -161,10 +179,7 @@ impl Tambourine {
         }
         self.sizzle.set(SIZZLE_HZ, SIZZLE_Q, sample_rate);
         self.clank.set(CLANK_HZ, CLANK_Q, sample_rate);
-        for (pair, &(hz, _)) in self.jingles.iter_mut().zip(&JINGLES) {
-            pair[0].set(hz, self.jingle_tau, sample_rate);
-            pair[1].set(hz * JINGLE_DETUNE, self.jingle_tau, sample_rate);
-        }
+        self.tune_jingles();
         self.rust_drift_a = 1.0 - (-TAU * RUST_DRIFT_HZ / sample_rate).exp();
         // Two one-poles (pole p = 1 - a) pass a fraction a^4 (1 + p^2) / (1 - p^2)^3
         // of the noise power; uniform noise has a variance of 1/3.
@@ -192,8 +207,31 @@ impl Tambourine {
         }
     }
 
-    /// A new shake: the energy swells from where it is up to the hit's.
+    /// Tunes every jingle pair to `pitch_ratio` and `jingle_tau`, without clearing
+    /// their state: the discs still ringing are retuned, not cut.
+    fn tune_jingles(&mut self) {
+        let (sr, tau) = (self.sample_rate, self.jingle_tau);
+        for (pair, &(hz, _)) in self.jingles.iter_mut().zip(&JINGLES) {
+            let hz = hz * self.pitch_ratio;
+            pair[0].set(hz, tau, sr);
+            pair[1].set(hz * JINGLE_DETUNE, tau, sr);
+        }
+    }
+
+    /// A machine shake.
     pub fn trigger(&mut self, velocity: f32) {
+        self.trigger_with(velocity, Variation::NONE);
+    }
+
+    /// A new shake: the energy swells from where it is up to the hit's.
+    pub fn trigger_with(&mut self, velocity: f32, variation: Variation) {
+        self.decay_scale = (1.0 + VAR_DECAY * variation.decay).max(0.5);
+        self.density = (VAR_DENSITY_OCTAVES * variation.tone).exp2();
+        let ratio = (VAR_PITCH_CENTS * variation.pitch / 1200.0).exp2();
+        if ratio != self.pitch_ratio {
+            self.pitch_ratio = ratio;
+            self.tune_jingles();
+        }
         self.active = true;
         self.swell_from = self.energy;
         self.swell_to = velocity.max(self.energy);
@@ -209,24 +247,21 @@ impl Tambourine {
         let sr = self.sample_rate;
         let j = jangle;
         if self.control_counter == 0 {
-            let decay_s = exp_map(DECAY_S, decay);
+            let decay_s = exp_map(DECAY_S, decay) * self.decay_scale;
             self.energy_coef = decay_coef(decay_s, sr);
             self.swell_step = 1.0 / (exp_map(SWELL_S, j) * sr);
-            let rate = exp_map(RATE_HZ, j);
+            let rate = exp_map(RATE_HZ, j) * self.density;
             self.collision_chance = rate / sr;
             // Impacts overlap rate * tau times on average, each of mean strength 0.65.
             self.sand_norm = 1.0 / (1.0 + 0.65 * rate * SAND_IMPACT_TAU_S);
-            let tau = exp_map(JINGLE_TAU_S, decay);
+            let tau = exp_map(JINGLE_TAU_S, decay) * self.decay_scale;
             // Strikes pile up in the ringing discs: two unit sines per strike, of
             // mean square strength ~0.46, decaying with `tau`, add up to a power
             // of about rate * tau / 4 at full energy.
             self.jingle_norm = 1.0 / (1.0 + 0.25 * rate * tau).sqrt();
             if tau != self.jingle_tau {
                 self.jingle_tau = tau;
-                for (pair, &(hz, _)) in self.jingles.iter_mut().zip(&JINGLES) {
-                    pair[0].set(hz, tau, sr);
-                    pair[1].set(hz * JINGLE_DETUNE, tau, sr);
-                }
+                self.tune_jingles();
             }
         }
         self.control_counter = (self.control_counter + 1) % CONTROL_PERIOD;
@@ -263,7 +298,7 @@ impl Tambourine {
         if let Some(k) = struck {
             if j > 0.0 {
                 let jitter = 1.0 + JINGLE_JITTER * self.rng.next_sample();
-                let hz = JINGLES[k].0 * jitter;
+                let hz = JINGLES[k].0 * self.pitch_ratio * jitter;
                 self.jingles[k][0].set(hz, self.jingle_tau, sr);
                 self.jingles[k][1].set(hz * JINGLE_DETUNE, self.jingle_tau, sr);
             }
@@ -411,6 +446,50 @@ mod tests {
         let m2 = out.iter().map(|s| s * s).sum::<f32>() / out.len() as f32;
         let m4 = out.iter().map(|s| s.powi(4)).sum::<f32>() / out.len() as f32;
         assert!(m4 / (m2 * m2) > 4.0, "kurtosis {}", m4 / (m2 * m2));
+    }
+
+    fn kurtosis(x: &[f32]) -> f32 {
+        let m2 = x.iter().map(|s| s * s).sum::<f32>() / x.len() as f32;
+        let m4 = x.iter().map(|s| s.powi(4)).sum::<f32>() / x.len() as f32;
+        m4 / (m2 * m2)
+    }
+
+    #[test]
+    fn machine_hits_ignore_variation() {
+        let mut plain = Tambourine::new(SR);
+        let mut varied = Tambourine::new(SR);
+        plain.trigger(0.7);
+        varied.trigger_with(0.7, Variation::NONE);
+        let a = render(&mut plain, 4_800, 0.5, 0.5, 0.3);
+        assert_eq!(a, render(&mut varied, 4_800, 0.5, 0.5, 0.3));
+    }
+
+    #[test]
+    fn sparse_hits_are_grainier_not_quieter() {
+        let hit = |tone: f32| {
+            let mut t = Tambourine::new(SR);
+            t.trigger_with(1.0, Variation { tone, ..Variation::NONE });
+            render(&mut t, SR as usize / 10, 0.6, 0.0, 0.0)
+        };
+        let (sparse, dense) = (hit(-1.0), hit(1.0));
+        let (ks, kd) = (kurtosis(&sparse), kurtosis(&dense));
+        let db = 20.0 * (rms(&sparse) / rms(&dense)).log10();
+        println!("kurtosis sparse {ks:.2} dense {kd:.2}, level {db:+.2} dB");
+        assert!(ks > kd);
+        assert!(db.abs() < 1.5);
+    }
+
+    #[test]
+    fn variation_retunes_the_jingles() {
+        let mut t = Tambourine::new(SR);
+        t.trigger_with(1.0, Variation { pitch: 1.0, decay: 1.0, tone: 0.0 });
+        render(&mut t, 1, 0.5, 1.0, 0.0);
+        let cents = 1200.0 * t.pitch_ratio.log2();
+        assert!((cents - VAR_PITCH_CENTS).abs() < 0.01, "{cents} cents");
+        let tau = exp_map(JINGLE_TAU_S, 0.5);
+        assert!((t.jingle_tau / tau - (1.0 + VAR_DECAY)).abs() < 1e-4);
+        t.trigger(1.0);
+        assert_eq!(t.pitch_ratio, 1.0);
     }
 
     #[test]

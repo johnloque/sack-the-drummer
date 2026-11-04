@@ -5,7 +5,7 @@
 
 use crate::fx::{FxChain, FxControls};
 use crate::params::SackParams;
-use crate::voices::Voices;
+use crate::voices::{Variation, Voices};
 use crate::NUM_VOICES;
 
 /// Hits waiting for their (swing / humanization) delay. Far more than 8 voices
@@ -24,6 +24,7 @@ pub struct Frame {
 struct PendingHit {
     voice: usize,
     velocity: f32,
+    variation: Variation,
     /// Samples left before the hit starts.
     delay: u32,
 }
@@ -73,25 +74,26 @@ impl Engine {
         self.pending_len = 0;
     }
 
-    /// Starts a hit now.
+    /// Starts a machine hit now.
     pub fn trigger(&mut self, voice: usize, velocity: f32) {
-        self.schedule(voice, velocity, 0);
+        self.schedule(voice, velocity, Variation::NONE, 0);
     }
 
     /// Starts a hit `delay` samples from now (0 = before the next frame).
-    pub fn schedule(&mut self, voice: usize, velocity: f32, delay: u32) {
+    pub fn schedule(&mut self, voice: usize, velocity: f32, variation: Variation, delay: u32) {
         if delay == 0 {
-            self.voices.trigger(voice, velocity);
+            self.voices.trigger(voice, velocity, variation);
         } else if self.pending_len < MAX_PENDING {
             self.pending[self.pending_len] = PendingHit {
                 voice,
                 velocity,
+                variation,
                 delay,
             };
             self.pending_len += 1;
         } else {
             // Queue full: play it early rather than lose it.
-            self.voices.trigger(voice, velocity);
+            self.voices.trigger(voice, velocity, variation);
         }
     }
 
@@ -133,8 +135,13 @@ impl Engine {
         while i < self.pending_len {
             let hit = &mut self.pending[i];
             if hit.delay == 0 {
-                let PendingHit { voice, velocity, .. } = *hit;
-                self.voices.trigger(voice, velocity);
+                let PendingHit {
+                    voice,
+                    velocity,
+                    variation,
+                    ..
+                } = *hit;
+                self.voices.trigger(voice, velocity, variation);
                 self.pending_len -= 1;
                 self.pending[i] = self.pending[self.pending_len];
             } else {
@@ -174,7 +181,7 @@ mod tests {
         let now = first_sound(&mut engine, &params);
 
         let (mut engine, params) = engine_and_params();
-        engine.schedule(KICK, 1.0, 100);
+        engine.schedule(KICK, 1.0, Variation::NONE, 100);
         assert_eq!(first_sound(&mut engine, &params), now + 100);
     }
 
@@ -182,7 +189,7 @@ mod tests {
     fn queue_never_overflows() {
         let (mut engine, _) = engine_and_params();
         for _ in 0..MAX_PENDING + 5 {
-            engine.schedule(KICK, 1.0, 10);
+            engine.schedule(KICK, 1.0, Variation::NONE, 10);
         }
         assert_eq!(engine.pending_len, MAX_PENDING);
     }

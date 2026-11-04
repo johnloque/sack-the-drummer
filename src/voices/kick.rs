@@ -7,7 +7,7 @@
 
 use std::f32::consts::TAU;
 
-use super::{asym_tanh, BandPass, DcBlocker, Noise};
+use super::{asym_tanh, BandPass, DcBlocker, Noise, Variation};
 
 /// Pitch sweep of the fundamental: the reference falls from ~58 to ~41 Hz within
 /// 20 ms, then holds (a low 22" kick).
@@ -77,6 +77,15 @@ const VEL_PITCH_EXP: f32 = 1.5;
 const VEL_MODE_EXP: f32 = 1.0;
 const VEL_DRIVE_SHARE: f32 = 0.5;
 
+/// Humanized hits (`Variation`, unit deviation at full Randomness): the whole
+/// sweep shifts by a few cents, the ring time by a few percent, and the beater's
+/// contact (`tone`) brightens or softens the beater and slap, and a little the
+/// "poc" partial.
+const VAR_PITCH_CENTS: f32 = 4.0;
+const VAR_DECAY: f32 = 0.05;
+const VAR_ATTACK: f32 = 0.25;
+const VAR_MODE: f32 = 0.15;
+
 /// Below this the envelopes are inaudible (-80 dB) and the voice goes idle.
 const SILENCE: f32 = 1e-4;
 
@@ -99,6 +108,11 @@ pub struct Kick {
     mode_gain: f32,
     drive_in: f32,
     drive_out: f32,
+    /// Humanized deviations of the current hit: pitch ratio, ring time scale and
+    /// beater / slap gain.
+    pitch_ratio: f32,
+    decay_scale: f32,
+    attack_gain: f32,
     phase: f32,
     prev_osc: f32,
     mode_phases: [f32; MODES.len()],
@@ -136,6 +150,9 @@ impl Kick {
             mode_gain: 1.0,
             drive_in: 0.0,
             drive_out: 0.0,
+            pitch_ratio: 1.0,
+            decay_scale: 1.0,
+            attack_gain: 1.0,
             phase: 0.0,
             prev_osc: 0.0,
             mode_phases: [0.0; MODES.len()],
@@ -188,12 +205,21 @@ impl Kick {
         self.dc.reset();
     }
 
-    /// Restarts the voice (monophonic, like a hardware channel).
+    /// Restarts the voice (monophonic, like a hardware channel): a machine hit.
     pub fn trigger(&mut self, velocity: f32) {
+        self.trigger_with(velocity, Variation::NONE);
+    }
+
+    /// Restarts the voice with a humanized hit's deviations.
+    pub fn trigger_with(&mut self, velocity: f32, variation: Variation) {
         self.active = true;
         self.velocity = velocity;
         self.sweep_depth = velocity.powf(VEL_PITCH_EXP);
-        self.mode_gain = velocity.powf(VEL_MODE_EXP);
+        self.pitch_ratio = (VAR_PITCH_CENTS * variation.pitch / 1200.0).exp2();
+        self.decay_scale = (1.0 + VAR_DECAY * variation.decay).max(0.5);
+        self.attack_gain = (1.0 + VAR_ATTACK * variation.tone).max(0.0);
+        self.mode_gain =
+            velocity.powf(VEL_MODE_EXP) * (1.0 + VAR_MODE * variation.tone).max(0.0);
         self.drive_in = velocity.powf(VEL_DRIVE_SHARE);
         self.drive_out = velocity.powf(1.0 - VEL_DRIVE_SHARE);
         self.phase = 0.0;
@@ -220,14 +246,15 @@ impl Kick {
             return 0.0;
         }
 
-        // Pitch: f(t) = f_end + (f_start - f_end) * depth * e^(-t / tau_p)
-        let freq =
-            PITCH_END_HZ + (PITCH_START_HZ - PITCH_END_HZ) * self.sweep_depth * self.pitch_env;
+        // Pitch: f(t) = (f_end + (f_start - f_end) * depth * e^(-t / tau_p)) * ratio
+        let freq = (PITCH_END_HZ
+            + (PITCH_START_HZ - PITCH_END_HZ) * self.sweep_depth * self.pitch_env)
+            * self.pitch_ratio;
         self.pitch_env *= self.pitch_coef;
         let phase_inc = TAU * freq / self.sample_rate;
 
         // Exponential mapping so the knob feels even from 20 ms to 1.5 s.
-        let decay_s = DECAY_MIN_S * (DECAY_MAX_S / DECAY_MIN_S).powf(decay);
+        let decay_s = DECAY_MIN_S * (DECAY_MAX_S / DECAY_MIN_S).powf(decay) * self.decay_scale;
 
         // Fundamental with feedback FM: the previous output modulates the phase.
         let beta = detonate * DETONATE_MAX_INDEX;
@@ -266,9 +293,14 @@ impl Kick {
             * self.beater_ramp
             * self.beater_env
             * BEATER_LEVEL
-            * self.velocity;
+            * self.velocity
+            * self.attack_gain;
         self.beater_env *= self.beater_coef;
-        let slap = self.slap_filter.process(white) * self.slap_env * SLAP_LEVEL * self.velocity;
+        let slap = self.slap_filter.process(white)
+            * self.slap_env
+            * SLAP_LEVEL
+            * self.velocity
+            * self.attack_gain;
         self.slap_env *= self.slap_coef;
 
         let shaped = drive_shaper((body + beater + slap) * self.drive_in, drive) * self.drive_out;
@@ -402,6 +434,34 @@ mod tests {
             println!("drive {drive}: accent +{db:.1} dB");
             assert!(db > min_db);
         }
+    }
+
+    #[test]
+    fn machine_hits_ignore_variation() {
+        let mut plain = Kick::new(SR);
+        let mut varied = Kick::new(SR);
+        plain.trigger(0.7);
+        varied.trigger_with(0.7, Variation::NONE);
+        let a = render(&mut plain, 4_800, 0.4, 0.3, 0.2);
+        assert_eq!(a, render(&mut varied, 4_800, 0.4, 0.3, 0.2));
+    }
+
+    #[test]
+    fn variation_shifts_pitch_decay_and_beater() {
+        let hit = |variation: Variation| {
+            let mut kick = Kick::new(SR);
+            kick.trigger_with(1.0, variation);
+            kick
+        };
+        let up = Variation { pitch: 1.0, decay: 1.0, tone: 1.0 };
+        let down = Variation { pitch: -1.0, decay: -1.0, tone: -1.0 };
+        let (up, down) = (hit(up), hit(down));
+        // One unit deviation: VAR_PITCH_CENTS each way.
+        let cents = 1200.0 * (up.pitch_ratio / down.pitch_ratio).log2();
+        assert!((cents - 2.0 * VAR_PITCH_CENTS).abs() < 0.01, "{cents} cents");
+        assert!(up.decay_scale > 1.0 && down.decay_scale < 1.0);
+        assert!(up.attack_gain > 1.0 && down.attack_gain < 1.0);
+        assert!(up.mode_gain > down.mode_gain);
     }
 
     #[test]

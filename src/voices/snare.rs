@@ -9,7 +9,7 @@
 
 use std::f32::consts::TAU;
 
-use super::{asym_tanh, BandPass, DcBlocker, HighPass, Noise, Resonator, Stick};
+use super::{asym_tanh, BandPass, DcBlocker, HighPass, Noise, Resonator, Stick, Variation};
 
 // ---- Stick excitation ------------------------------------------------------
 
@@ -152,6 +152,20 @@ const DRIFT_TAU_S: f32 = 0.08;
 /// Average debris impulses per second at full Slag.
 const DEBRIS_RATE_HZ: f32 = 600.0;
 
+// ---- Humanized hits ----------------------------------------------------------
+
+/// `Variation`, unit deviation at full Randomness: the head's note shifts by a
+/// few cents and every ring time by a few percent. `tone` is where the stick
+/// lands: towards the edge it excites the head's off-centre modes (the overtones,
+/// from 1.59x) more and pushes less air through the shell than at the centre.
+const VAR_PITCH_CENTS: f32 = 5.0;
+const VAR_DECAY: f32 = 0.05;
+const VAR_OVERTONES: f32 = 0.30;
+const VAR_PUSH: f32 = 0.15;
+/// First head mode that `tone` scales: below it, the shell air mode and the
+/// fundamental.
+const FIRST_OVERTONE: usize = 2;
+
 /// Output trim so peaks sit near the kick's.
 pub const OUTPUT_GAIN: f32 = 0.7;
 /// Resonator coefficients are refreshed at this control rate (in samples).
@@ -199,6 +213,12 @@ pub struct Snare {
 
     active: bool,
     velocity: f32,
+    /// Humanized deviations of the current hit: head pitch ratio, ring time
+    /// scale, head mode gains and shell push gain.
+    pitch_ratio: f32,
+    decay_scale: f32,
+    head_var: [f32; HEAD_RATIOS.len()],
+    push_gain: f32,
     excite_ramp: f32,
     excite_env: f32,
     crack_env: f32,
@@ -273,6 +293,10 @@ impl Snare {
             drift_period: 1,
             active: false,
             velocity: 0.0,
+            pitch_ratio: 1.0,
+            decay_scale: 1.0,
+            head_var: [1.0; HEAD_RATIOS.len()],
+            push_gain: 1.0,
             excite_ramp: 0.0,
             excite_env: 0.0,
             crack_env: 0.0,
@@ -378,11 +402,23 @@ impl Snare {
         self.dc.reset();
     }
 
-    /// Strikes the drum again. Resonators and delay lines keep ringing, so a
-    /// new hit adds to the previous one like on a real head.
+    /// Strikes the drum again: a machine hit. Resonators and delay lines keep
+    /// ringing, so a new hit adds to the previous one like on a real head.
     pub fn trigger(&mut self, velocity: f32) {
+        self.trigger_with(velocity, Variation::NONE);
+    }
+
+    /// Strikes the drum again with a humanized hit's deviations.
+    pub fn trigger_with(&mut self, velocity: f32, variation: Variation) {
         self.active = true;
         self.velocity = velocity;
+        self.pitch_ratio = (VAR_PITCH_CENTS * variation.pitch / 1200.0).exp2();
+        self.decay_scale = (1.0 + VAR_DECAY * variation.decay).max(0.5);
+        let overtones = (1.0 + VAR_OVERTONES * variation.tone).max(0.0);
+        self.head_var = std::array::from_fn(|k| if k < FIRST_OVERTONE { 1.0 } else { overtones });
+        self.push_gain = (1.0 - VAR_PUSH * variation.tone).max(0.0);
+        // Pick up the new pitch and ring times at once.
+        self.control_counter = 0;
         self.excite_ramp = 0.0;
         self.excite_env = 1.0;
         self.crack_env = 1.0;
@@ -468,9 +504,9 @@ impl Snare {
 
         // ---- Head: the same excitation rings every membrane mode -------------
         let mut head = 0.0;
-        let gains = HEAD_GAINS_CLEAN.iter().zip(&HEAD_GAINS);
-        for (res, (&clean, &can)) in self.head.iter_mut().zip(gains) {
-            head += res.process(excite * (clean + (can - clean) * g));
+        let gains = HEAD_GAINS_CLEAN.iter().zip(&HEAD_GAINS).zip(&self.head_var);
+        for (res, ((&clean, &can), &var)) in self.head.iter_mut().zip(gains) {
+            head += res.process(excite * (clean + (can - clean) * g) * var);
         }
         head *= HEAD_LEVEL + (CAN_HEAD_LEVEL - HEAD_LEVEL) * g;
 
@@ -483,6 +519,7 @@ impl Snare {
             * self.push_ramp
             * self.push_env
             * SHELL_PUSH_LEVEL
+            * self.push_gain
             * self.velocity
             * (1.0 - g);
         self.push_env *= self.push_coef;
@@ -498,7 +535,7 @@ impl Snare {
             * (1.0 - GARAGE_WIRES_CUT * g)
             * (0.6 + 0.4 * self.velocity)
             * self.velocity;
-        self.wires_env *= decay_coef(exp_map(WIRES_DECAY_S, decay), sr);
+        self.wires_env *= decay_coef(exp_map(WIRES_DECAY_S, decay) * self.decay_scale, sr);
 
         // Can rattle: noise gated by the can's motion. Garageness only: at 0 the
         // short body is left clean and the wires do this job.
@@ -511,12 +548,12 @@ impl Snare {
     /// Recomputes head resonators and trash-can feedback gains from the knobs.
     fn update_coefficients(&mut self, decay: f32, g: f32) {
         let sr = self.sample_rate;
-        let head_tau = glide(HEAD_DECAY_S, CAN_HEAD_DECAY_S, decay, g);
+        let head_tau = glide(HEAD_DECAY_S, CAN_HEAD_DECAY_S, decay, g) * self.decay_scale;
         let body_head_hz =
             BODY_HEAD_END_HZ + (BODY_HEAD_START_HZ - BODY_HEAD_END_HZ) * self.bend_env;
-        let head_hz = body_head_hz * (HEAD_HZ / body_head_hz).powf(g);
+        let head_hz = body_head_hz * (HEAD_HZ / body_head_hz).powf(g) * self.pitch_ratio;
         self.bend_env *= self.bend_coef;
-        self.push_coef = decay_coef(exp_map(SHELL_PUSH_DECAY_S, decay), sr);
+        self.push_coef = decay_coef(exp_map(SHELL_PUSH_DECAY_S, decay) * self.decay_scale, sr);
         let tone_hz = BODY_TONE_LP_HZ * (CAN_TONE_LP_HZ / BODY_TONE_LP_HZ).powf(g);
         self.can_lp_coef = 1.0 - (-TAU * tone_hz / sr).exp();
         self.can_level = BODY_LEVEL * (CAN_LEVEL / BODY_LEVEL).powf(g);
@@ -524,7 +561,7 @@ impl Snare {
             res.set(head_hz * HEAD_RATIOS[k], head_tau * HEAD_DECAY_RATIOS[k], sr);
         }
         // Per-line gain so every line loses the same amount per second.
-        let can_tau = glide(BODY_DECAY_S, CAN_DECAY_S, decay, g);
+        let can_tau = glide(BODY_DECAY_S, CAN_DECAY_S, decay, g) * self.decay_scale;
         for (gain, &len) in self.can_gains.iter_mut().zip(&self.can_lengths) {
             *gain = (-(len as f32) / (can_tau * sr)).exp();
         }
@@ -628,6 +665,45 @@ mod tests {
 
     fn energy(x: &[f32]) -> f32 {
         x.iter().map(|s| s * s).sum()
+    }
+
+    #[test]
+    fn machine_hits_ignore_variation() {
+        let mut plain = Snare::new(SR);
+        let mut varied = Snare::new(SR);
+        plain.trigger(0.7);
+        varied.trigger_with(0.7, Variation::NONE);
+        let a = render(&mut plain, 4_800, 0.4, 0.3, 0.2);
+        assert_eq!(a, render(&mut varied, 4_800, 0.4, 0.3, 0.2));
+    }
+
+    #[test]
+    fn edge_hits_ring_more_overtones() {
+        // Head layer alone, over its ring: towards the edge (tone > 0) the
+        // overtones rise against the fundamental, so the head is brighter.
+        let head = |tone: f32| -> Vec<f32> {
+            let mut snare = Snare::new(SR);
+            snare.trigger_with(1.0, Variation { tone, ..Variation::NONE });
+            (0..2_400).map(|_| snare.next_layers(0.4, 0.0).head).collect()
+        };
+        let brightness = |x: &[f32]| {
+            let diff: f32 = x.windows(2).map(|w| (w[1] - w[0]).powi(2)).sum();
+            (diff / energy(x)).sqrt()
+        };
+        assert!(brightness(&head(1.0)) > 1.05 * brightness(&head(-1.0)));
+    }
+
+    #[test]
+    fn variation_shifts_pitch_and_ring_time() {
+        let hit = |pitch: f32, decay: f32| {
+            let mut snare = Snare::new(SR);
+            snare.trigger_with(1.0, Variation { pitch, decay, tone: 0.0 });
+            snare
+        };
+        let (up, down) = (hit(1.0, 1.0), hit(-1.0, -1.0));
+        let cents = 1200.0 * (up.pitch_ratio / down.pitch_ratio).log2();
+        assert!((cents - 2.0 * VAR_PITCH_CENTS).abs() < 0.01, "{cents} cents");
+        assert!(up.decay_scale > 1.0 && down.decay_scale < 1.0);
     }
 
     #[test]

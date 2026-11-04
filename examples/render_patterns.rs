@@ -448,7 +448,8 @@ fn render(groove: &Groove, automate: Automation, feel: Option<Feel>) -> Vec<f32>
                             let delay =
                                 humanizer.delay(step, swing, randomness, samples_per_16th, SR);
                             let velocity = humanizer.velocity(velocity, randomness);
-                            engine.schedule(row.voice, velocity, delay);
+                            let variation = humanizer.variation(randomness);
+                            engine.schedule(row.voice, velocity, variation, delay);
                         }
                         None => engine.trigger(row.voice, velocity),
                     }

@@ -9,7 +9,7 @@
 use std::f32::consts::TAU;
 
 use super::cymbal::FmCluster;
-use super::{BandPass, Noise, Stick};
+use super::{BandPass, Noise, Stick, Variation};
 
 // ---- Bell ----------------------------------------------------------------------------
 
@@ -104,6 +104,17 @@ const VEL_DECAY_EXP: f32 = 0.3;
 /// Keeps the tilt finite on a near-silent hit.
 const MIN_VELOCITY: f32 = 0.05;
 
+// ---- Humanized hits ------------------------------------------------------------------
+
+/// `Variation`, unit deviation at full Randomness: the whole cymbal (bell, wash,
+/// sizzle and splash) shifts by a few cents and the decay by a few percent.
+/// `tone` is where the stick lands: towards the bell the ping rings out over a
+/// thinner wash, on the bow the wash thickens.
+const VAR_PITCH_CENTS: f32 = 8.0;
+const VAR_DECAY: f32 = 0.06;
+const VAR_BELL: f32 = 0.3;
+const VAR_WASH: f32 = 0.3;
+
 // ---- Chop/Gating ---------------------------------------------------------------------
 
 /// Gate rate mapped by the knob, and how fast the gate reaches full depth.
@@ -148,6 +159,8 @@ pub struct Ride {
     sizzle_gain: f32,
     splash_gain: f32,
     decay_scale: f32,
+    /// Pitch ratio the whole cymbal is tuned to.
+    pitch_ratio: f32,
     ramp: f32,
     /// Level of each envelope when the hit came in, ramped up to 1 over `ATTACK_S`.
     partial_starts: [f32; N],
@@ -202,6 +215,7 @@ impl Ride {
             sizzle_gain: 1.0,
             splash_gain: 1.0,
             decay_scale: 1.0,
+            pitch_ratio: 1.0,
             ramp: 1.0,
             partial_starts: [0.0; N],
             partial_envs: [0.0; N],
@@ -242,17 +256,8 @@ impl Ride {
         self.chop_edge_coef = 1.0 - (-1.0 / (CHOP_EDGE_S * sample_rate)).exp();
         self.chop_hold = (CHOP_HOLD_S * sample_rate) as u32;
         self.chop_fade_step = 1.0 / (CHOP_FADE_IN_S * sample_rate);
-        self.cluster.set(CLUSTER_HZ, CLUSTER_DRIFT_HZ, sample_rate);
+        self.tune();
         self.stick.set_sample_rate(sample_rate);
-        for (bp, &(hz, q, _)) in self.wash.iter_mut().zip(&WASH_FORMANTS) {
-            bp.set(hz, q, sample_rate);
-        }
-        for (bp, &(hz, q, _)) in self.sizzle.iter_mut().zip(&SIZZLE_FORMANTS) {
-            bp.set(hz, q, sample_rate);
-        }
-        for (bp, &(hz, q, _)) in self.splash.iter_mut().zip(&SPLASH_FORMANTS) {
-            bp.set(hz, q, sample_rate);
-        }
         self.drift_a = 1.0 - (-TAU * DIRT_DRIFT_HZ / sample_rate).exp();
         self.drift_norm = two_pole_norm(self.drift_a);
         self.control_counter = 0;
@@ -272,10 +277,35 @@ impl Ride {
         self.splash.iter_mut().for_each(BandPass::reset);
     }
 
+    /// Tunes the wash cluster and every formant to `pitch_ratio` (the bell reads
+    /// it each sample). None of them clears its state, so a ringing ride can be
+    /// retuned by a new hit.
+    fn tune(&mut self) {
+        let (sr, ratio) = (self.sample_rate, self.pitch_ratio);
+        self.cluster.set(CLUSTER_HZ.map(|hz| hz * ratio), CLUSTER_DRIFT_HZ, sr);
+        let banks = [
+            (&mut self.wash[..], &WASH_FORMANTS[..]),
+            (&mut self.sizzle[..], &SIZZLE_FORMANTS[..]),
+            (&mut self.splash[..], &SPLASH_FORMANTS[..]),
+        ];
+        for (filters, formants) in banks {
+            for (bp, &(hz, q, _)) in filters.iter_mut().zip(formants) {
+                bp.set(hz * ratio, q, sr);
+            }
+        }
+    }
+
+    /// A machine hit.
     pub fn trigger(&mut self, velocity: f32) {
+        self.trigger_with(velocity, Variation::NONE);
+    }
+
+    /// A humanized hit.
+    pub fn trigger_with(&mut self, velocity: f32, variation: Variation) {
         let v = velocity.max(MIN_VELOCITY);
-        let amps = tilted_partials(v);
-        let wash_gain = v.powf(VEL_WASH_EXP);
+        let bell = (1.0 + VAR_BELL * variation.tone).max(0.0);
+        let amps = tilted_partials(v).map(|a| a * bell);
+        let wash_gain = v.powf(VEL_WASH_EXP) * (1.0 - VAR_WASH * variation.tone).max(0.0);
         // Each envelope restarts from its current level (relative to the new
         // velocity and tone) and ramps up to full: phases keep running, so no click.
         let scale = if self.active {
@@ -298,7 +328,12 @@ impl Ride {
         self.wash_gain = wash_gain;
         self.sizzle_gain = v.powf(VEL_SIZZLE_EXP);
         self.splash_gain = v.powf(VEL_SPLASH_EXP);
-        self.decay_scale = v.powf(VEL_DECAY_EXP);
+        self.decay_scale = v.powf(VEL_DECAY_EXP) * (1.0 + VAR_DECAY * variation.decay).max(0.5);
+        let ratio = (VAR_PITCH_CENTS * variation.pitch / 1200.0).exp2();
+        if ratio != self.pitch_ratio {
+            self.pitch_ratio = ratio;
+            self.tune();
+        }
         if !self.active {
             self.carrier_phases = [0.0; N];
             self.modulator_phases = [0.0; N];
@@ -343,7 +378,7 @@ impl Ride {
         let drift_depth = DIRT_DRIFT * dirt * self.drift_norm;
         let mut bell = 0.0;
         for (k, &(hz, _, _, ratio)) in PARTIALS.iter().enumerate() {
-            let inc = hz * PITCH_SCALE / sr;
+            let inc = hz * PITCH_SCALE * self.pitch_ratio / sr;
             let wobble = if dirt > 0.0 {
                 let lp = &mut self.drifts[k];
                 lp[0] += self.drift_a * (self.drift_noise.next_sample() - lp[0]);
@@ -556,6 +591,39 @@ mod tests {
         assert_eq!(ride.strike_index, STRIKE_INDEX);
         let gains = [ride.wash_gain, ride.sizzle_gain, ride.splash_gain, ride.decay_scale];
         assert_eq!(gains, [1.0; 4]);
+    }
+
+    #[test]
+    fn machine_hits_ignore_variation() {
+        let mut plain = Ride::new(SR);
+        let mut varied = Ride::new(SR);
+        plain.trigger(0.7);
+        varied.trigger_with(0.7, Variation::NONE);
+        let a = render(&mut plain, 4_800, 0.5, 0.2, 0.3);
+        assert_eq!(a, render(&mut varied, 4_800, 0.5, 0.2, 0.3));
+    }
+
+    #[test]
+    fn bell_hits_ping_over_a_thinner_wash() {
+        let hit = |tone: f32| {
+            let mut ride = Ride::new(SR);
+            ride.trigger_with(1.0, Variation { tone, ..Variation::NONE });
+            ride
+        };
+        let (bell, bow) = (hit(1.0), hit(-1.0));
+        assert!(bell.partial_amps.iter().zip(&bow.partial_amps).all(|(a, b)| a > b));
+        assert!(bell.wash_gain < bow.wash_gain);
+    }
+
+    #[test]
+    fn variation_retunes_the_cymbal() {
+        let mut ride = Ride::new(SR);
+        ride.trigger_with(1.0, Variation { pitch: 1.0, decay: 1.0, tone: 0.0 });
+        let cents = 1200.0 * ride.pitch_ratio.log2();
+        assert!((cents - VAR_PITCH_CENTS).abs() < 0.01, "{cents} cents");
+        assert!(ride.decay_scale > 1.0);
+        ride.trigger(1.0);
+        assert_eq!(ride.pitch_ratio, 1.0);
     }
 
     #[test]

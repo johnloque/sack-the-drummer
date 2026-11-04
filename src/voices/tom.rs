@@ -7,7 +7,7 @@
 
 use std::f32::consts::TAU;
 
-use super::{BandPass, Noise, Stick};
+use super::{BandPass, Noise, Stick, Variation};
 
 /// Per-drum tuning, measured on the reference toms.
 #[derive(Debug, Clone, Copy)]
@@ -56,6 +56,15 @@ const BEND_TAU_S: (f32, f32) = (0.050, 0.020);
 const VEL_BEND_EXP: f32 = 1.5;
 const VEL_MODE_EXP: f32 = 1.0;
 const VEL_DRIVE_SHARE: f32 = 0.25;
+
+/// Humanized hits (`Variation`, unit deviation at full Randomness): the note and
+/// its bend shift by a few cents, the ring time by a few percent, and `tone` is
+/// where the stick lands: towards the edge the membrane modes and the skin ring
+/// more and the shell pushes less air than at the centre (as the snare).
+const VAR_PITCH_CENTS: f32 = 5.0;
+const VAR_DECAY: f32 = 0.05;
+const VAR_MODES: f32 = 0.30;
+const VAR_PUSH: f32 = 0.15;
 
 /// The fundamental swells for a few ms after the stick instead of starting on a
 /// spike (an instant peak is what makes a drum sound like a bongo).
@@ -155,6 +164,11 @@ pub struct Tom {
     mode_vel: f32,
     drive_in: f32,
     drive_out: f32,
+    /// Humanized deviations of the current hit: pitch ratio, ring time scale and
+    /// shell push gain (`tone` also scales `mode_vel`).
+    pitch_ratio: f32,
+    decay_var: f32,
+    push_gain: f32,
     phase: f32,
     head2_phase: f32,
     mode_phases: [f32; 3],
@@ -212,6 +226,9 @@ impl Tom {
             mode_vel: 1.0,
             drive_in: 0.0,
             drive_out: 0.0,
+            pitch_ratio: 1.0,
+            decay_var: 1.0,
+            push_gain: 1.0,
             phase: 0.0,
             head2_phase: 0.0,
             mode_phases: [0.0; 3],
@@ -295,10 +312,17 @@ impl Tom {
         self.active
     }
 
-    /// Strikes the tom. A hit while it still rings keeps the phases running and
-    /// swells from the current level, so fills never click.
+    /// Strikes the tom: a machine hit. A hit while it still rings keeps the
+    /// phases running and swells from the current level, so fills never click.
     pub fn trigger(&mut self, velocity: f32) {
-        let mode_vel = velocity.powf(VEL_MODE_EXP);
+        self.trigger_with(velocity, Variation::NONE);
+    }
+
+    /// Strikes the tom with a humanized hit's deviations.
+    pub fn trigger_with(&mut self, velocity: f32, variation: Variation) {
+        // Velocity and stick position both set how much the upper modes ring.
+        let mode_vel =
+            velocity.powf(VEL_MODE_EXP) * (1.0 + VAR_MODES * variation.tone).max(0.0);
         if self.active {
             let scale = self.velocity / velocity.max(1e-3);
             self.ramp = (self.amp_env * self.ramp * scale).min(1.0);
@@ -323,6 +347,9 @@ impl Tom {
         self.velocity = velocity;
         self.bend_scale = velocity.powf(VEL_BEND_EXP);
         self.mode_vel = mode_vel;
+        self.pitch_ratio = (VAR_PITCH_CENTS * variation.pitch / 1200.0).exp2();
+        self.decay_var = (1.0 + VAR_DECAY * variation.decay).max(0.5);
+        self.push_gain = (1.0 - VAR_PUSH * variation.tone).max(0.0);
         self.drive_in = velocity.powf(VEL_DRIVE_SHARE);
         self.drive_out = velocity.powf(1.0 - VEL_DRIVE_SHARE);
         self.bend_env = 1.0;
@@ -350,7 +377,7 @@ impl Tom {
         let sr = self.sample_rate;
 
         if self.control_counter == 0 {
-            let decay_s = exp_map(t.decay_s, decay) * decay_scale;
+            let decay_s = exp_map(t.decay_s, decay) * decay_scale * self.decay_var;
             self.amp_coef = decay_coef(decay_s, sr);
             for (coef, &(_, _, ratio)) in self.mode_coefs.iter_mut().zip(&t.modes) {
                 *coef = decay_coef(decay_s * ratio, sr);
@@ -359,7 +386,7 @@ impl Tom {
             self.shell_coef = decay_coef(shell_tau, sr);
             self.bend_coef = decay_coef(exp_map(BEND_TAU_S, tension), sr);
             self.bend_depth = exp_map(BEND_DEPTH, tension) * self.bend_scale;
-            let freq = t.pitch_hz * (1.0 + self.bend_depth * self.bend_env);
+            let freq = t.pitch_hz * self.pitch_ratio * (1.0 + self.bend_depth * self.bend_env);
             let skin_tau = (decay_s * SKIN_DECAY_RATIO).clamp(SKIN_TAU_S.0, SKIN_TAU_S.1);
             self.skin_coef = decay_coef(skin_tau, sr);
             for bp in self.skin_filter.iter_mut() {
@@ -370,8 +397,8 @@ impl Tom {
         }
         self.control_counter = (self.control_counter + 1) % CONTROL_PERIOD;
 
-        // Pitch: f(t) = f0 * (1 + depth * e^(-t / tau_bend))
-        let freq = t.pitch_hz * (1.0 + self.bend_depth * self.bend_env);
+        // Pitch: f(t) = f0 * ratio * (1 + depth * e^(-t / tau_bend))
+        let freq = t.pitch_hz * self.pitch_ratio * (1.0 + self.bend_depth * self.bend_env);
         self.bend_env *= self.bend_coef;
         let inc = freq / sr;
 
@@ -414,7 +441,8 @@ impl Tom {
         let shell = series(&mut self.shell_filter, white)
             * self.shell_ramp
             * self.shell_env
-            * t.shell_level;
+            * t.shell_level
+            * self.push_gain;
         self.shell_env *= self.shell_coef;
         self.slap_ramp = (self.slap_ramp + self.slap_attack_step).min(1.0);
         // Skin rides on the shell's ramp.
@@ -499,6 +527,33 @@ mod tests {
         println!("first 20 ms: {soft:.0} < {normal:.0} < {hard:.0} Hz");
         assert!(soft < normal && normal < hard);
         assert!(hard > 1.3 * soft);
+    }
+
+    #[test]
+    fn machine_hits_ignore_variation() {
+        let mut plain = Tom::new(TUNING, SR);
+        let mut varied = Tom::new(TUNING, SR);
+        plain.trigger(0.7);
+        varied.trigger_with(0.7, Variation::NONE);
+        for _ in 0..4_800 {
+            let (a, b) = (plain.next_hit(0.4, 0.5, 1.0, 1.0), varied.next_hit(0.4, 0.5, 1.0, 1.0));
+            assert_eq!((a.tonal, a.attack), (b.tonal, b.attack));
+        }
+    }
+
+    #[test]
+    fn variation_shifts_pitch_ring_time_and_modes() {
+        let hit = |v: f32| {
+            let mut tom = Tom::new(TUNING, SR);
+            tom.trigger_with(1.0, Variation { pitch: v, decay: v, tone: v });
+            tom
+        };
+        let (up, down) = (hit(1.0), hit(-1.0));
+        let cents = 1200.0 * (up.pitch_ratio / down.pitch_ratio).log2();
+        assert!((cents - 2.0 * VAR_PITCH_CENTS).abs() < 0.01, "{cents} cents");
+        assert!(up.decay_var > 1.0 && down.decay_var < 1.0);
+        // Towards the edge: more modes, less shell push.
+        assert!(up.mode_vel > down.mode_vel && up.push_gain < down.push_gain);
     }
 
     #[test]
