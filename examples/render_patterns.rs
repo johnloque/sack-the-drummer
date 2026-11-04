@@ -7,7 +7,8 @@
 //! a few global FX settings and sweeps to `target/renders/fx/`, and a few beats
 //! swung and humanized by the plugin's Groove to `target/renders/groove/`, the
 //! rock beat across the Artillery macro to `target/renders/artillery/`, and every
-//! beat in stereo through the Overheads to `target/renders/overheads/`.
+//! beat in stereo through the Overheads to `target/renders/overheads/`, then with
+//! the close mics' Bleed to `target/renders/bleed/`.
 //!
 //! Each row is one voice over a 16-step bar: `X` an accent (velocity 1.0 at the
 //! default Artillery), `x` a normal hit (0.7), `.` a rest; spaces only group the
@@ -434,6 +435,7 @@ fn render(
         &params.room_amount,
         &params.room_size,
         &params.overheads,
+        &params.bleed,
         &params.master_gain,
     ] {
         param.smoothed.reset(param.value());
@@ -548,15 +550,46 @@ fn main() -> std::io::Result<()> {
     let mut count = 0;
     for (groove, automate, name) in takes {
         let frames = render(groove, automate, None, DEFAULT_ARTILLERY);
-        let peak = common::write_wav_stereo(&dir.join(format!("{name}.wav")), &frames)?;
-        // Side over mid energy: 0 for a mono kit.
-        let (mid, side) = frames.iter().fold((0.0, 0.0), |(m, s), [l, r]| {
-            (m + (l + r) * (l + r), s + (l - r) * (l - r))
-        });
-        let width = 10.0 * (side / mid).log10();
-        println!("{name:<30} peak {peak:+.1} dBFS  side/mid {width:+.1} dB");
+        write_stereo(&dir, &name, &frames)?;
+        count += 1;
+    }
+    println!("\nWrote {count} files to {}\n", dir.display());
+
+    // The close mics' spill: every groove at full Overheads and Bleed, the rock beat
+    // at half Bleed and through the centred mono kit.
+    let dir = common::out_dir("bleed")?;
+    let full: Automation = |p, _| {
+        set(&p.overheads, 1.0);
+        set(&p.bleed, 1.0);
+    };
+    let half: Automation = |p, _| {
+        set(&p.overheads, 1.0);
+        set(&p.bleed, 0.5);
+    };
+    let mono: Automation = |p, _| set(&p.bleed, 1.0);
+    let takes = GROOVES.iter().map(|g| (g, full, format!("{}_100", g.name))).chain([
+        (&GROOVES[0], half, format!("{}_050", GROOVES[0].name)),
+        (&GROOVES[0], mono, format!("{}_100_mono", GROOVES[0].name)),
+    ]);
+    let mut count = 0;
+    for (groove, automate, name) in takes {
+        let frames = render(groove, automate, None, DEFAULT_ARTILLERY);
+        write_stereo(&dir, &name, &frames)?;
         count += 1;
     }
     println!("\nWrote {count} files to {}", dir.display());
+    Ok(())
+}
+
+/// Writes the stereo take and prints its peak, RMS and width.
+fn write_stereo(dir: &std::path::Path, name: &str, frames: &[[f32; 2]]) -> std::io::Result<()> {
+    let peak = common::write_wav_stereo(&dir.join(format!("{name}.wav")), frames)?;
+    // Side over mid energy: -inf for a mono kit.
+    let (mid, side) = frames.iter().fold((0.0, 0.0), |(m, s), [l, r]| {
+        (m + (l + r) * (l + r), s + (l - r) * (l - r))
+    });
+    let rms = 10.0 * (mid / (4.0 * frames.len() as f32)).log10();
+    let width = 10.0 * (side / mid).log10();
+    println!("{name:<30} peak {peak:+.1} dBFS  rms {rms:+.1} dBFS  side/mid {width:+.1} dB");
     Ok(())
 }

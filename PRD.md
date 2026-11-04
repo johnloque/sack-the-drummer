@@ -58,7 +58,8 @@ The plugin synthesizes 8 distinct physical drum channels. Each channel exposes t
 ## 4. Global FX & Humanization
 - **Master Filters:** High-Pass Filter (HPF) and Low-Pass Filter (LPF).
 - **Saturation:** Global wave-shaper/clipper for final rave crunch.
-- **Overheads:** stereo image of the kit on the Master bus, as a spaced pair of overhead mics hears a fixed kit layout (drummer's perspective): per-voice inter-mic delay and level difference. 0% = centred mono kit; individual outputs stay mono.
+- **Overheads:** stereo image of the kit on the Master bus, as a spaced pair of overhead mics hears a fixed kit layout (drummer's perspective, see `KIT_GEOMETRY.md`): per-voice inter-mic delay and level difference. 0% = centred mono kit; individual outputs stay mono.
+- **Bleed:** spill of the whole kit into each voice's close mic on the Master bus (distance, cardioid pattern, delay), heard where each close mic is placed in the image. 0% = dry; individual outputs stay dry. The kit and mic layout is documented in `KIT_GEOMETRY.md`.
 - **Groove:** two independent controls.
   - `Swing`: fixed delay of the off 16ths (straight at 0%, triplet feel at ~67%).
   - `Randomness`: humanization of timing (ahead of and behind the beat), velocity and per-hit timbre.

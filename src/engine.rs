@@ -3,7 +3,7 @@
 //!
 //! Everything is preallocated: `next_frame()` never allocates nor locks.
 
-use crate::fx::{FxChain, FxControls, Overheads};
+use crate::fx::{Bleed, FxChain, FxControls, Overheads};
 use crate::params::SackParams;
 use crate::voices::{Variation, Voices};
 use crate::NUM_VOICES;
@@ -31,6 +31,7 @@ struct PendingHit {
 
 pub struct Engine {
     voices: Voices,
+    bleed: Bleed,
     overheads: Overheads,
     master_fx: FxChain,
     /// Run only while the voice's "FX on Out" toggle is on (or fading out).
@@ -46,6 +47,7 @@ impl Engine {
     pub fn new(sample_rate: f32) -> Self {
         Self {
             voices: Voices::new(sample_rate),
+            bleed: Bleed::new(sample_rate),
             overheads: Overheads::new(sample_rate),
             master_fx: FxChain::new(sample_rate),
             voice_fx: std::array::from_fn(|_| FxChain::new(sample_rate)),
@@ -59,6 +61,7 @@ impl Engine {
     /// Called from `initialize()` only: may (re)allocate the FX delay lines.
     pub fn set_sample_rate(&mut self, sample_rate: f32) {
         self.voices.set_sample_rate(sample_rate);
+        self.bleed.set_sample_rate(sample_rate);
         self.overheads.set_sample_rate(sample_rate);
         self.master_fx.set_sample_rate(sample_rate);
         for chain in &mut self.voice_fx {
@@ -69,6 +72,7 @@ impl Engine {
 
     pub fn reset(&mut self) {
         self.voices.reset();
+        self.bleed.reset();
         self.overheads.reset();
         self.master_fx.reset();
         for chain in &mut self.voice_fx {
@@ -127,7 +131,8 @@ impl Engine {
             *out = wet.map(|w| sample + (w - sample) * *mix);
         }
 
-        let image = self.overheads.process(&dry, controls.overheads);
+        let mics = self.bleed.process(&dry, controls.bleed);
+        let image = self.overheads.process(&mics, controls.overheads);
         Frame {
             master: self.master_fx.process(image, &controls),
             outs,

@@ -2,15 +2,19 @@
 //! the individual outputs whose "FX on Out" toggle is on.
 //!
 //! Order: Room -> Saturation -> Clipper -> HPF -> LPF -> Master Gain. The Master
-//! chain is fed by the Overheads' stereo image of the kit.
+//! chain is fed by the kit as its mics hear it: the close mics with their Bleed,
+//! placed in the Overheads' stereo image.
 
+mod bleed;
 mod filter;
+mod kit;
 mod overheads;
 mod room;
 mod shaper;
 
 use crate::params::SackParams;
 use filter::{Butterworth4, FilterMode};
+pub use bleed::Bleed;
 pub use overheads::Overheads;
 use room::Room;
 use shaper::Shaper;
@@ -26,7 +30,8 @@ pub struct FxControls {
     pub room_amount: f32,
     pub room_size: f32,
     pub gain: f32,
-    /// Master only: the per-voice chains take a single voice, centred.
+    /// Master only: the per-voice chains take a single voice, dry and centred.
+    pub bleed: f32,
     pub overheads: f32,
 }
 
@@ -40,6 +45,7 @@ impl FxControls {
             room_amount: params.room_amount.smoothed.next(),
             room_size: params.room_size.smoothed.next(),
             gain: params.master_gain.smoothed.next(),
+            bleed: params.bleed.smoothed.next(),
             overheads: params.overheads.smoothed.next(),
         }
     }

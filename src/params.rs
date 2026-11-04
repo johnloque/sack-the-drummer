@@ -274,6 +274,10 @@ pub struct SackParams {
     #[id = "overheads"]
     pub overheads: FloatParam,
 
+    /// Spill of the kit into each voice's close mic, on the Master.
+    #[id = "bleed"]
+    pub bleed: FloatParam,
+
     /// Final master output gain, applied after saturation.
     #[id = "master"]
     pub master_gain: FloatParam,
@@ -375,6 +379,7 @@ impl Default for SackParams {
             room_amount: percent("Room Amount", 0.15),
             room_size: percent("Room Size", 0.3),
             overheads: percent("Overheads", 0.0),
+            bleed: percent("Bleed", 0.0),
             master_gain: FloatParam::new(
                 "Master Gain",
                 util::db_to_gain(0.0),
