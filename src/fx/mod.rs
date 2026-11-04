@@ -7,7 +7,7 @@
 
 mod bleed;
 mod filter;
-mod kit;
+pub(crate) mod kit;
 mod overheads;
 mod room;
 mod shaper;

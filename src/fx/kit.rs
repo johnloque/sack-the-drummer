@@ -11,7 +11,7 @@ pub(super) const SPEED_OF_SOUND: f32 = 343.0;
 
 /// Where each voice is struck, in `VOICE_NAMES` order. The tambourine is not part
 /// of the kit: a percussionist on the ride side balances the hi-hat and crash.
-pub(super) const SOURCES: [[f32; 3]; NUM_VOICES] = [
+pub(crate) const SOURCES: [[f32; 3]; NUM_VOICES] = [
     [0.0, 0.4, 0.2],    // Kick: the batter head, centred
     [-0.2, 0.0, 0.65],  // Snare, between the knees
     [-0.55, 0.05, 0.9], // Hi-hat, left foot
@@ -40,7 +40,7 @@ pub(super) const CLOSE_MICS: [[f32; 3]; NUM_VOICES] = [
 /// What the kick's shell keeps out of its inside mic (-12 dB).
 const KICK_ISOLATION: f32 = 0.25;
 
-pub(super) fn distance(a: [f32; 3], b: [f32; 3]) -> f32 {
+pub(crate) fn distance(a: [f32; 3], b: [f32; 3]) -> f32 {
     a.iter().zip(b).map(|(a, b)| (a - b) * (a - b)).sum::<f32>().sqrt()
 }
 

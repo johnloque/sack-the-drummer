@@ -24,7 +24,7 @@ use hihat::HiHat;
 use kick::Kick;
 use low_tom::LowTom;
 use ride::Ride;
-use snare::Snare;
+use snare::{Snare, Sympathy};
 use tambourine::Tambourine;
 
 /// Output-bus index of each voice, matching `VOICE_NAMES`.
@@ -67,6 +67,8 @@ pub struct Voices {
     pub crash: Crash,
     pub ride: Ride,
     pub tambourine: Tambourine,
+    /// The snare's wires buzzing along with the kick and toms.
+    pub sympathy: Sympathy,
 }
 
 impl Voices {
@@ -80,6 +82,7 @@ impl Voices {
             crash: Crash::new(sample_rate),
             ride: Ride::new(sample_rate),
             tambourine: Tambourine::new(sample_rate),
+            sympathy: Sympathy::new(sample_rate),
         }
     }
 
@@ -92,6 +95,7 @@ impl Voices {
         self.crash.set_sample_rate(sample_rate);
         self.ride.set_sample_rate(sample_rate);
         self.tambourine.set_sample_rate(sample_rate);
+        self.sympathy.set_sample_rate(sample_rate);
     }
 
     pub fn reset(&mut self) {
@@ -103,6 +107,7 @@ impl Voices {
         self.crash.reset();
         self.ride.reset();
         self.tambourine.reset();
+        self.sympathy.reset();
     }
 
     pub fn trigger(&mut self, voice: usize, velocity: f32, variation: Variation) {
@@ -124,81 +129,79 @@ impl Voices {
     /// Smoothers are advanced every sample, even for idle voices, so automation
     /// never lags behind.
     pub fn next_frame(&mut self, params: &SackParams) -> [f32; NUM_VOICES] {
-        let mut frame = [0.0; NUM_VOICES];
+        // Each voice before its Level, which the snare's sympathetic buzz hears.
+        let mut raw = [0.0; NUM_VOICES];
+        let mut levels = [0.0; NUM_VOICES];
 
         let p = &params.kick;
-        let level = p.level.smoothed.next();
-        frame[KICK] = level
-            * self.kick.next_sample(
-                p.decay.smoothed.next(),
-                p.drive.smoothed.next(),
-                p.detonate.smoothed.next(),
-            );
+        levels[KICK] = p.level.smoothed.next();
+        raw[KICK] = self.kick.next_sample(
+            p.decay.smoothed.next(),
+            p.drive.smoothed.next(),
+            p.detonate.smoothed.next(),
+        );
 
         let p = &params.snare;
-        let level = p.level.smoothed.next();
-        frame[SNARE] = level
-            * self.snare.next_sample(
-                p.decay.smoothed.next(),
-                p.garageness.smoothed.next(),
-                p.slag.smoothed.next(),
-            );
+        levels[SNARE] = p.level.smoothed.next();
+        let garageness = p.garageness.smoothed.next();
+        raw[SNARE] =
+            self.snare.next_sample(p.decay.smoothed.next(), garageness, p.slag.smoothed.next());
 
         let p = &params.hihat;
-        let level = p.level.smoothed.next();
-        frame[HIHAT] = level
-            * self.hihat.next_sample(
-                p.opening.smoothed.next(),
-                p.pitch.smoothed.next(),
-                p.scraping.smoothed.next(),
-            );
+        levels[HIHAT] = p.level.smoothed.next();
+        raw[HIHAT] = self.hihat.next_sample(
+            p.opening.smoothed.next(),
+            p.pitch.smoothed.next(),
+            p.scraping.smoothed.next(),
+        );
 
         let p = &params.high_tom;
-        let level = p.level.smoothed.next();
-        frame[HIGH_TOM] = level
-            * self.high_tom.next_sample(
-                p.decay.smoothed.next(),
-                p.tension.smoothed.next(),
-                p.dislocate.smoothed.next(),
-            );
+        levels[HIGH_TOM] = p.level.smoothed.next();
+        raw[HIGH_TOM] = self.high_tom.next_sample(
+            p.decay.smoothed.next(),
+            p.tension.smoothed.next(),
+            p.dislocate.smoothed.next(),
+        );
 
         let p = &params.low_tom;
-        let level = p.level.smoothed.next();
-        frame[LOW_TOM] = level
-            * self.low_tom.next_sample(
-                p.decay.smoothed.next(),
-                p.tension.smoothed.next(),
-                p.sub_mutate.smoothed.next(),
-            );
+        levels[LOW_TOM] = p.level.smoothed.next();
+        raw[LOW_TOM] = self.low_tom.next_sample(
+            p.decay.smoothed.next(),
+            p.tension.smoothed.next(),
+            p.sub_mutate.smoothed.next(),
+        );
 
         let p = &params.crash;
-        let level = p.level.smoothed.next();
-        frame[CRASH] = level
-            * self.crash.next_sample(
-                p.decay.smoothed.next(),
-                p.abrasiveness.smoothed.next(),
-                p.grit_buffer.smoothed.next(),
-            );
+        levels[CRASH] = p.level.smoothed.next();
+        raw[CRASH] = self.crash.next_sample(
+            p.decay.smoothed.next(),
+            p.abrasiveness.smoothed.next(),
+            p.grit_buffer.smoothed.next(),
+        );
 
         let p = &params.ride;
-        let level = p.level.smoothed.next();
-        frame[RIDE] = level
-            * self.ride.next_sample(
-                p.decay.smoothed.next(),
-                p.dirt.smoothed.next(),
-                p.chop.smoothed.next(),
-            );
+        levels[RIDE] = p.level.smoothed.next();
+        raw[RIDE] = self.ride.next_sample(
+            p.decay.smoothed.next(),
+            p.dirt.smoothed.next(),
+            p.chop.smoothed.next(),
+        );
 
         let p = &params.tambourine;
-        let level = p.level.smoothed.next();
-        frame[TAMBOURINE] = level
-            * self.tambourine.next_sample(
-                p.decay.smoothed.next(),
-                p.jangle.smoothed.next(),
-                p.rattle_rust.smoothed.next(),
-            );
+        levels[TAMBOURINE] = p.level.smoothed.next();
+        raw[TAMBOURINE] = self.tambourine.next_sample(
+            p.decay.smoothed.next(),
+            p.jangle.smoothed.next(),
+            p.rattle_rust.smoothed.next(),
+        );
 
-        frame
+        // The snare's wires, set buzzing by the kick and toms: its own sound.
+        let buzz = params.snare_buzz.smoothed.next();
+        if buzz > 0.0 {
+            raw[SNARE] += buzz * self.sympathy.process(&raw, garageness);
+        }
+
+        std::array::from_fn(|voice| levels[voice] * raw[voice])
     }
 }
 

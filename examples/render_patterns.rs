@@ -8,7 +8,8 @@
 //! swung and humanized by the plugin's Groove to `target/renders/groove/`, the
 //! rock beat across the Artillery macro to `target/renders/artillery/`, and every
 //! beat in stereo through the Overheads to `target/renders/overheads/`, then with
-//! the close mics' Bleed to `target/renders/bleed/`.
+//! the close mics' Bleed to `target/renders/bleed/`, and the rock beat with the
+//! snare's sympathetic buzz to `target/renders/snare_buzz/`.
 //!
 //! Each row is one voice over a 16-step bar: `X` an accent (velocity 1.0 at the
 //! default Artillery), `x` a normal hit (0.7), `.` a rest; spaces only group the
@@ -436,6 +437,7 @@ fn render(
         &params.room_size,
         &params.overheads,
         &params.bleed,
+        &params.snare_buzz,
         &params.master_gain,
     ] {
         param.smoothed.reset(param.value());
@@ -577,7 +579,31 @@ fn main() -> std::io::Result<()> {
         write_stereo(&dir, &name, &frames)?;
         count += 1;
     }
-    println!("\nWrote {count} files to {}", dir.display());
+    println!("\nWrote {count} files to {}\n", dir.display());
+
+    // The rock beat (its fill has both toms) with full Snare Buzz, and the snare
+    // alone: the other voices' faders down, which the buzz does not hear.
+    let dir = common::out_dir("snare_buzz")?;
+    fn solo(p: &SackParams) {
+        for voice in (0..NUM_VOICES).filter(|&v| v != SNARE) {
+            set(controls(p, voice)[0], 0.0);
+        }
+    }
+    let takes: [(&str, Automation); 3] = [
+        ("01_rock_beat_100", |p, _| set(&p.snare_buzz, 1.0)),
+        ("02_snare_solo_000", |p, _| solo(p)),
+        ("03_snare_solo_100", |p, _| {
+            solo(p);
+            set(&p.snare_buzz, 1.0);
+        }),
+    ];
+    for (name, automate) in takes {
+        let samples = left(&render(&GROOVES[0], automate, None, DEFAULT_ARTILLERY));
+        let peak = common::write_wav(&dir.join(format!("{name}.wav")), &samples)?;
+        let rms = (samples.iter().map(|s| s * s).sum::<f32>() / samples.len() as f32).sqrt();
+        println!("{name:<26} peak {peak:+.1} dBFS  rms {:+.1} dBFS", 20.0 * rms.log10());
+    }
+    println!("\nWrote {} files to {}", takes.len(), dir.display());
     Ok(())
 }
 

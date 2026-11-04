@@ -6,10 +6,18 @@
 //! head's motion, which fuses them with it. `Garageness` slows the network down
 //! into a ringing trash can (constant pitch), cuts the wires and saturates. `Slag/Shrapnel` feeds the noise through a drifting
 //! micro-delay with feedback and debris.
+//!
+//! `Sympathy` is the snare left alone while the rest of the kit plays: the kick
+//! and toms set its heads ringing, and its wires buzz.
 
 use std::f32::consts::TAU;
 
-use super::{asym_tanh, BandPass, DcBlocker, HighPass, Noise, Resonator, Stick, Variation};
+use super::{
+    asym_tanh, BandPass, DcBlocker, HighPass, Noise, Resonator, Stick, Variation, HIGH_TOM, KICK,
+    LOW_TOM, SNARE,
+};
+use crate::fx::kit::{distance, SOURCES};
+use crate::NUM_VOICES;
 
 // ---- Stick excitation ------------------------------------------------------
 
@@ -165,6 +173,25 @@ const VAR_PUSH: f32 = 0.15;
 /// First head mode that `tone` scales: below it, the shell air mode and the
 /// fundamental.
 const FIRST_OVERTONE: usize = 2;
+
+// ---- Sympathetic buzz ------------------------------------------------------------
+
+/// The drums whose sound sets the snare ringing. Their pressure falls as 1/d over
+/// the kit's geometry (`KIT_GEOMETRY.md`), normalized on the nearest.
+const SYMPATHY_DRIVERS: [usize; 3] = [KICK, HIGH_TOM, LOW_TOM];
+/// Snare modes they excite (`HEAD_RATIOS` of the settled head): the shell's air
+/// mode (96 Hz), the head's note (146 Hz) and its first overtone (232 Hz).
+const SYMPATHY_MODES: [(usize, f32); 3] = [(0, 0.5), (1, 1.0), (2, 0.5)];
+/// Ring time of the unstruck head, damped by the wires lying on it: ~21 Hz wide
+/// (Q ~7 at the note), so a drum tuned near a mode drives it hardest, while the
+/// kick's sweep (110 -> 41 Hz) still crosses the air mode, as it does on a real kit.
+const SYMPATHY_TAU_S: f32 = 0.015;
+/// The wires only lift off the bottom head past this much head motion: below it
+/// the buzz falls as the square of the motion (`e^2 / (e + θ)`), above it linearly.
+const SYMPATHY_THRESHOLD: f32 = 0.05;
+const SYMPATHY_FOLLOW_TAU_S: f32 = 0.001;
+/// At full Snare Buzz, a hard kick or tom hit buzzes 12-19 dB under a snare hit's peak.
+const SYMPATHY_LEVEL: f32 = 2.0;
 
 /// Output trim so peaks sit near the kick's.
 pub const OUTPUT_GAIN: f32 = 0.7;
@@ -636,6 +663,76 @@ impl Snare {
     }
 }
 
+/// Sympathetic buzz of the snare's wires, driven by the kick and toms (never by the
+/// snare's own hits): their pressure at the snare rings its head modes, and the
+/// wires buzz once the head moves past their contact threshold.
+pub struct Sympathy {
+    /// Pressure at the snare per unit of each voice (0 for the non-drivers).
+    coupling: [f32; NUM_VOICES],
+    modes: [Resonator; SYMPATHY_MODES.len()],
+    /// Brings the modes to unit gain at resonance (a resonator's is ~`τ fs / 2`).
+    mode_norm: f32,
+    follow_coef: f32,
+    motion: f32,
+    noise: Noise,
+    wires_filter: BandPass,
+}
+
+impl Sympathy {
+    pub fn new(sample_rate: f32) -> Self {
+        let distance_to = |voice: usize| distance(SOURCES[SNARE], SOURCES[voice]);
+        let nearest = SYMPATHY_DRIVERS.iter().map(|&v| distance_to(v)).fold(f32::MAX, f32::min);
+        let mut coupling = [0.0; NUM_VOICES];
+        for &voice in &SYMPATHY_DRIVERS {
+            coupling[voice] = nearest / distance_to(voice);
+        }
+        let mut sympathy = Self {
+            coupling,
+            modes: Default::default(),
+            mode_norm: 0.0,
+            follow_coef: 0.0,
+            motion: 0.0,
+            noise: Noise::new(0x7379_6d70),
+            wires_filter: BandPass::default(),
+        };
+        sympathy.set_sample_rate(sample_rate);
+        sympathy
+    }
+
+    pub fn set_sample_rate(&mut self, sample_rate: f32) {
+        for (res, &(k, _)) in self.modes.iter_mut().zip(&SYMPATHY_MODES) {
+            res.set(BODY_HEAD_END_HZ * HEAD_RATIOS[k], SYMPATHY_TAU_S, sample_rate);
+        }
+        self.mode_norm = 2.0 / (SYMPATHY_TAU_S * sample_rate);
+        self.follow_coef = 1.0 - decay_coef(SYMPATHY_FOLLOW_TAU_S, sample_rate);
+        self.wires_filter.set(WIRES_HZ, WIRES_Q, sample_rate);
+    }
+
+    pub fn reset(&mut self) {
+        self.modes.iter_mut().for_each(Resonator::reset);
+        self.motion = 0.0;
+        self.wires_filter.reset();
+    }
+
+    /// The buzz for one frame of the voices (before their Level: a fader does not
+    /// change the room's physics), at the snare's `garageness`.
+    pub fn process(&mut self, voices: &[f32; NUM_VOICES], garageness: f32) -> f32 {
+        let drive: f32 =
+            voices.iter().zip(&self.coupling).map(|(x, c)| x * c).sum::<f32>() * self.mode_norm;
+        let mut head = 0.0;
+        for (res, &(_, gain)) in self.modes.iter_mut().zip(&SYMPATHY_MODES) {
+            head += res.process(drive * gain);
+        }
+        self.motion += self.follow_coef * (head.abs() - self.motion);
+        let e = self.motion;
+        let lift = e * e / (e + SYMPATHY_THRESHOLD);
+        self.wires_filter.process(self.noise.next_sample())
+            * lift
+            * SYMPATHY_LEVEL
+            * (1.0 - GARAGE_WIRES_CUT * garageness)
+    }
+}
+
 /// Exponential knob mapping between `range.0` and `range.1`.
 fn exp_map(range: (f32, f32), x: f32) -> f32 {
     range.0 * (range.1 / range.0).powf(x)
@@ -665,6 +762,70 @@ mod tests {
 
     fn energy(x: &[f32]) -> f32 {
         x.iter().map(|s| s * s).sum()
+    }
+
+    /// RMS of the buzz while a sine of `hz` and `amplitude` plays on `voice`.
+    fn buzz_rms(voice: usize, hz: f32, amplitude: f32, garageness: f32) -> f32 {
+        let mut sympathy = Sympathy::new(SR);
+        let w = TAU * hz / SR;
+        let n = SR as usize / 2;
+        let buzz: Vec<f32> = (0..n)
+            .map(|i| {
+                let mut voices = [0.0; NUM_VOICES];
+                voices[voice] = amplitude * (w * i as f32).sin();
+                sympathy.process(&voices, garageness)
+            })
+            .collect();
+        (energy(&buzz[n / 2..]) / (n / 2) as f32).sqrt()
+    }
+
+    fn db(ratio: f32) -> f32 {
+        20.0 * ratio.log10()
+    }
+
+    #[test]
+    fn only_the_kick_and_toms_buzz_it() {
+        assert_eq!(buzz_rms(SNARE, 146.0, 0.5, 0.0), 0.0);
+        assert_eq!(buzz_rms(super::super::HIHAT, 146.0, 0.5, 0.0), 0.0);
+        for voice in SYMPATHY_DRIVERS {
+            assert!(buzz_rms(voice, 146.0, 0.5, 0.0) > 0.0);
+        }
+    }
+
+    #[test]
+    fn nearest_drum_couples_most() {
+        let sympathy = Sympathy::new(SR);
+        assert_eq!(sympathy.coupling[HIGH_TOM], 1.0);
+        assert!(sympathy.coupling[KICK] < 0.8 && sympathy.coupling[LOW_TOM] < 0.8);
+    }
+
+    #[test]
+    fn drums_tuned_near_the_head_buzz_it_most() {
+        let at = |hz| buzz_rms(HIGH_TOM, hz, 0.3, 0.0);
+        let (note, between, low) = (at(146.0), at(185.0), at(50.0));
+        println!(
+            "146 Hz {:.1} dB, 185 Hz {:.1} dB, 50 Hz {:.1} dB",
+            db(note),
+            db(between),
+            db(low)
+        );
+        // Between two modes it hardly buzzes; far below, the air mode still answers.
+        assert!(db(note / between) > 15.0 && db(note / low) > 6.0);
+    }
+
+    #[test]
+    fn wires_need_a_push_to_lift_off() {
+        // Below the contact threshold the buzz falls faster than the drive.
+        let soft = buzz_rms(HIGH_TOM, 146.0, 0.01, 0.0);
+        let hard = buzz_rms(HIGH_TOM, 146.0, 0.1, 0.0);
+        println!("10x the drive: {:+.1} dB of buzz", db(hard / soft));
+        assert!(db(hard / soft) > 30.0);
+    }
+
+    #[test]
+    fn garageness_cuts_the_buzz_like_the_wires() {
+        let ratio = buzz_rms(HIGH_TOM, 146.0, 0.3, 1.0) / buzz_rms(HIGH_TOM, 146.0, 0.3, 0.0);
+        assert!((ratio - (1.0 - GARAGE_WIRES_CUT)).abs() < 1e-3);
     }
 
     #[test]
