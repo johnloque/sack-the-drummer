@@ -4,6 +4,15 @@ use std::f32::consts::TAU;
 
 use super::Noise;
 
+/// Damping time a hand grabbing the cymbal adds at 1 kHz. Skin damping is
+/// viscous, so it grows with the plate's velocity, that is with frequency.
+const SKIN_TAU_1K_S: f32 = 0.015;
+
+/// Decay rate (1/s) the hand's skin adds to a mode at `hz`.
+pub fn skin_damping(hz: f32) -> f32 {
+    hz / (1_000.0 * SKIN_TAU_1K_S)
+}
+
 /// Number of oscillators in the FM ring.
 pub const CLUSTER_SIZE: usize = 6;
 

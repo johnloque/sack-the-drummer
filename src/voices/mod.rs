@@ -37,6 +37,22 @@ pub const CRASH: usize = 5;
 pub const RIDE: usize = 6;
 pub const TAMBOURINE: usize = 7;
 
+/// Voices with a choke step: the hand grabs the crash or ride, the hi-hat's two
+/// cymbals snap shut.
+pub fn can_choke(voice: usize) -> bool {
+    matches!(voice, HIHAT | CRASH | RIDE)
+}
+
+/// Grab knob position at which a choke takes its reference time.
+pub const GRAB_DEFAULT: f32 = 0.5;
+
+/// How much longer a choke takes at Grab `grab` (0..1): x4 for a hand barely
+/// touching the cymbal (or a slow foot), x1 at `GRAB_DEFAULT`, x0.25 for a sharp
+/// pinch. Exponential, since durations are heard as ratios.
+pub fn grab_time_scale(grab: f32) -> f32 {
+    (2.0 - 4.0 * grab.clamp(0.0, 1.0)).exp2()
+}
+
 /// Per-hit deviations of a humanized hit, at unit variance times Randomness (all
 /// 0 for a machine hit). Each voice maps them to its own depths:
 /// - `pitch`: a few cents, where the stick loads the head's tension;
@@ -122,6 +138,26 @@ impl Voices {
             TAMBOURINE => self.tambourine.trigger_with(velocity, variation),
             // Remaining voices land one at a time in Phase 3.
             _ => {}
+        }
+    }
+
+    /// Chokes a ringing cymbal at Grab `grab`. Voices without a choke ignore it.
+    pub fn choke(&mut self, voice: usize, velocity: f32, grab: f32) {
+        match voice {
+            CRASH => self.crash.choke(velocity, grab),
+            RIDE => self.ride.choke(velocity, grab),
+            HIHAT => self.hihat.choke(velocity, grab),
+            _ => {}
+        }
+    }
+
+    /// How early a choke must start for its sound to land on time: the hi-hat's
+    /// plates take a while to meet.
+    pub fn choke_lead(&self, voice: usize, velocity: f32, grab: f32) -> u32 {
+        if voice == HIHAT {
+            self.hihat.closing_samples(velocity, grab)
+        } else {
+            0
         }
     }
 

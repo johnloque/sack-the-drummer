@@ -4,10 +4,15 @@
 //! darker, long wash with plates rubbing against each other. `Pitch` shifts the
 //! whole cluster and its filters. `Scraping` is a jittery sample-and-hold
 //! downsampler with no anti-aliasing.
+//!
+//! A choke is the foot closing the pedal: the gap between the plates narrows,
+//! faster and faster, and the air squeezed out through it hisses up into a
+//! whistle; when they meet, whatever rang is clamped dead and the plates "chick".
+//! The foot needs no stick hit: a silent hat chicks too.
 
 use std::f32::consts::TAU;
 
-use super::{blep_square, BandPass, HighPass, Noise, Variation};
+use super::{blep_square, grab_time_scale, BandPass, HighPass, Noise, Variation};
 
 // ---- Metallic cluster --------------------------------------------------------
 
@@ -111,6 +116,27 @@ const HOLD_DRIFT_DEPTH: f32 = 0.4;
 const HOLD_DRIFT_PERIOD_S: f32 = 0.09;
 const HOLD_DRIFT_TAU_S: f32 = 0.04;
 
+// ---- Pedal closing (choke) ---------------------------------------------------------
+
+/// Time the foot takes to bring the plates together, slow to fast foot, at the
+/// default Grab (`grab_time_scale` scales it). The gap closes as `1 - (t / T)^2`:
+/// the foot speeds up.
+const CLOSE_S: (f32, f32) = (0.030, 0.018);
+/// Air squeezed out through the narrowing gap: noise through a band-pass rising
+/// in log frequency with the closure and narrowing into a whistle, louder as the
+/// air speeds up (closure^1.5), cut when the plates meet.
+const WHOOSH_HZ: (f32, f32) = (2_500.0, 10_000.0);
+const WHOOSH_Q: (f32, f32) = (1.0, 6.0);
+const WHOOSH_LEVEL: f32 = 0.25;
+const WHOOSH_FADE_S: f32 = 0.002;
+/// Plates clamped together: whatever rang dies this fast.
+const CLAMP_TAU_S: f32 = 0.006;
+/// The plates meeting: the metal through a band-pass, gone in a few ms.
+const CHICK_HZ: f32 = 4_500.0;
+const CHICK_Q: f32 = 0.9;
+const CHICK_TAU_S: f32 = 0.007;
+const CHICK_LEVEL: f32 = 0.25;
+
 /// The open filters pass more of the cluster: trimmed by this glide over Opening
 /// so a wide-open hat does not peak far above a closed one.
 const OPENING_TRIM: (f32, f32) = (1.0, 0.38);
@@ -122,6 +148,14 @@ const CONTROL_PERIOD: u32 = 16;
 const SILENCE: f32 = 1e-4;
 /// Keeps every filter well below Nyquist when Pitch pushes them up.
 const MAX_FILTER_RATIO: f32 = 0.45;
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Pedal {
+    Up,
+    Closing,
+    /// Plates clamped together, until the next stick hit.
+    Shut,
+}
 
 pub struct HiHat {
     sample_rate: f32,
@@ -185,6 +219,23 @@ pub struct HiHat {
     formants: [BandPass; FORMANTS.len()],
     hp1: HighPass,
     hp2: HighPass,
+
+    pedal: Pedal,
+    /// Time through the closing, 0..1.
+    close_pos: f32,
+    close_step: f32,
+    pedal_velocity: f32,
+    whoosh: BandPass,
+    whoosh_noise: Noise,
+    /// Makes up for the power the narrowing band takes out of the noise.
+    whoosh_gain: f32,
+    whoosh_amp: f32,
+    whoosh_fade_coef: f32,
+    /// Extra decay of the envelope: 1 unless the plates are clamped.
+    clamp_coef: f32,
+    chick: BandPass,
+    chick_env: f32,
+    chick_coef: f32,
 }
 
 impl HiHat {
@@ -241,6 +292,19 @@ impl HiHat {
             formants: Default::default(),
             hp1: HighPass::default(),
             hp2: HighPass::default(),
+            pedal: Pedal::Up,
+            close_pos: 0.0,
+            close_step: 0.0,
+            pedal_velocity: 0.0,
+            whoosh: BandPass::default(),
+            whoosh_noise: Noise::new(0x7768_6f6f),
+            whoosh_gain: 1.0,
+            whoosh_amp: 0.0,
+            whoosh_fade_coef: 0.0,
+            clamp_coef: 1.0,
+            chick: BandPass::default(),
+            chick_env: 0.0,
+            chick_coef: 0.0,
         };
         hat.set_sample_rate(sample_rate);
         hat
@@ -261,6 +325,9 @@ impl HiHat {
         self.drift_coef = 1.0 - decay_coef(HOLD_DRIFT_TAU_S, sample_rate);
         self.drift_period = ((HOLD_DRIFT_PERIOD_S * sample_rate) as u32).max(1);
         self.shelf_a = 1.0 - (-TAU * VEL_SHELF_HZ / sample_rate).exp();
+        self.whoosh_fade_coef = decay_coef(WHOOSH_FADE_S, sample_rate);
+        self.chick.set(CHICK_HZ, CHICK_Q, sample_rate);
+        self.chick_coef = decay_coef(CHICK_TAU_S, sample_rate);
         // Force a coefficient refresh on the next sample.
         self.control_counter = 0;
     }
@@ -274,6 +341,39 @@ impl HiHat {
         self.formants.iter_mut().for_each(BandPass::reset);
         self.hp1.reset();
         self.hp2.reset();
+        self.pedal = Pedal::Up;
+        self.clamp_coef = 1.0;
+        self.whoosh.reset();
+        self.whoosh_amp = 0.0;
+        self.chick.reset();
+        self.chick_env = 0.0;
+    }
+
+    /// How long the foot takes to close the pedal at `velocity` and Grab `grab`:
+    /// the engine starts a choke this early so the chick lands on the step.
+    pub fn closing_samples(&self, velocity: f32, grab: f32) -> u32 {
+        (closing_s(velocity, grab) * self.sample_rate).round() as u32
+    }
+
+    /// The foot closes the pedal, faster at higher `velocity` and `grab` (the
+    /// Grab knob).
+    pub fn choke(&mut self, velocity: f32, grab: f32) {
+        if self.pedal == Pedal::Closing {
+            return;
+        }
+        if !self.active {
+            self.active = true;
+            self.env = 0.0;
+        }
+        self.pedal = Pedal::Closing;
+        self.close_pos = 0.0;
+        self.close_step = 1.0 / (closing_s(velocity, grab) * self.sample_rate);
+        self.pedal_velocity = velocity.clamp(MIN_VELOCITY, 1.0);
+        self.control_counter = 0;
+    }
+
+    pub fn is_closing(&self) -> bool {
+        self.pedal == Pedal::Closing
     }
 
     /// Restarts the envelope: a machine hit. The oscillators keep running, so a
@@ -292,6 +392,9 @@ impl HiHat {
         self.tone_shift = (-VAR_TONE_OCTAVES * variation.tone).exp2();
         self.attack_scale = v.powf(-VEL_ATTACK_EXP);
         self.shelf_depth = VEL_SHELF_DEPTH * (1.0 - velocity.clamp(0.0, 1.0));
+        // The stick lifts the plates off each other.
+        self.pedal = Pedal::Up;
+        self.clamp_coef = 1.0;
         self.ramp = 0.0;
         self.env = 1.0;
         self.bloom = 1.0;
@@ -372,15 +475,49 @@ impl HiHat {
         self.rub += self.rub_coef * (self.rub_target - self.rub);
         let rub = 1.0 - RUB_DEPTH * opening * self.rub;
         let out = shaped * self.ramp * self.env * rub * self.velocity * self.trim;
-        self.env *= self.env_coef;
+        self.env *= self.env_coef * self.clamp_coef;
+        let out = out + self.pedal_sample(metal);
 
         // ---- Scraping: jittery sample-and-hold ----------------------------------
         let out = if scraping > 0.0 { self.scrape(out, scraping) } else { out };
 
-        if self.env < SILENCE {
+        if self.env < SILENCE
+            && self.pedal != Pedal::Closing
+            && self.whoosh_amp < SILENCE
+            && self.chick_env < SILENCE
+        {
             self.active = false;
         }
         out
+    }
+
+    /// The air hissing out of the closing gap, then the chick of the plates
+    /// meeting (`metal` is the hat's own source).
+    fn pedal_sample(&mut self, metal: f32) -> f32 {
+        if self.pedal == Pedal::Closing {
+            self.close_pos += self.close_step;
+            if self.close_pos >= 1.0 {
+                self.pedal = Pedal::Shut;
+                self.clamp_coef = decay_coef(CLAMP_TAU_S, self.sample_rate);
+                self.chick_env = CHICK_LEVEL * self.pedal_velocity;
+            }
+        }
+        let mut out = 0.0;
+        if self.pedal == Pedal::Closing {
+            let closure = self.close_pos * self.close_pos;
+            self.whoosh_amp = WHOOSH_LEVEL * self.pedal_velocity * closure * closure.sqrt();
+        } else {
+            self.whoosh_amp *= self.whoosh_fade_coef;
+        }
+        if self.whoosh_amp > SILENCE * SILENCE {
+            let hiss = self.whoosh.process(self.whoosh_noise.next_sample());
+            out += hiss * self.whoosh_gain * self.whoosh_amp;
+        }
+        if self.chick_env > SILENCE * SILENCE {
+            out += self.chick.process(metal) * self.chick_env;
+            self.chick_env *= self.chick_coef;
+        }
+        out * OUTPUT_GAIN
     }
 
     /// Recomputes oscillator increments, filters and decay from the knobs.
@@ -413,6 +550,12 @@ impl HiHat {
         for (f, &(hz, q, _)) in self.formants.iter_mut().zip(&FORMANTS) {
             f.set((hz * ratio).min(max_hz), q, sr);
         }
+        if self.pedal == Pedal::Closing {
+            let closure = self.close_pos * self.close_pos;
+            let q = WHOOSH_Q.0 + (WHOOSH_Q.1 - WHOOSH_Q.0) * closure;
+            self.whoosh.set(glide(WHOOSH_HZ, closure).min(max_hz), q, sr);
+            self.whoosh_gain = (q / WHOOSH_Q.0).sqrt();
+        }
     }
 
     /// Holds the input for a jittered, drifting number of samples.
@@ -439,6 +582,10 @@ impl HiHat {
     }
 }
 
+fn closing_s(velocity: f32, grab: f32) -> f32 {
+    (CLOSE_S.0 + (CLOSE_S.1 - CLOSE_S.0) * velocity.clamp(0.0, 1.0)) * grab_time_scale(grab)
+}
+
 /// Exponential knob mapping between `range.0` and `range.1`.
 fn glide(range: (f32, f32), x: f32) -> f32 {
     range.0 * (range.1 / range.0).powf(x)
@@ -452,6 +599,7 @@ fn decay_coef(tau_s: f32, sample_rate: f32) -> f32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::voices::GRAB_DEFAULT;
 
     const SR: f32 = 48_000.0;
 
@@ -634,5 +782,84 @@ mod tests {
         };
         assert_eq!(repeats(0.0), 0);
         assert!(repeats(1.0) > SR as usize / 20);
+    }
+
+    fn rms(x: &[f32]) -> f32 {
+        (x.iter().map(|s| s * s).sum::<f32>() / x.len() as f32).sqrt()
+    }
+
+    #[test]
+    fn the_foot_chicks_a_silent_hat() {
+        let mut hat = HiHat::new(SR);
+        hat.choke(1.0, GRAB_DEFAULT);
+        let t = hat.closing_samples(1.0, GRAB_DEFAULT) as usize;
+        let out = render(&mut hat, SR as usize / 4, 0.2, 0.0, 0.0);
+        assert!(out.iter().all(|s| s.is_finite() && s.abs() <= 1.5));
+        // The chick is the loudest moment, right as the plates meet.
+        let peak = (0..out.len()).max_by(|&a, &b| out[a].abs().total_cmp(&out[b].abs())).unwrap();
+        assert!((t..t + 480).contains(&peak), "peak at {peak}, contact at {t}");
+        let (hiss, chick) = (rms(&out[2 * t / 3..t]), rms(&out[t..t + 240]));
+        assert!(hiss > 0.01, "no hiss before the chick");
+        assert!(chick > 1.3 * hiss, "chick {chick} over hiss {hiss}");
+        assert!(!hat.active, "still sounding 250 ms on");
+    }
+
+    #[test]
+    fn the_hiss_rises_into_a_whistle() {
+        let mut hat = HiHat::new(SR);
+        hat.choke(0.0, GRAB_DEFAULT);
+        let t = hat.closing_samples(0.0, GRAB_DEFAULT) as usize;
+        let out = render(&mut hat, t, 0.2, 0.0, 0.0);
+        let (early, late) = (&out[t / 3..t / 2], &out[5 * t / 6..]);
+        assert!(rms(late) > 3.0 * rms(early), "{} vs {}", rms(late), rms(early));
+        assert!(brightness(late) > 1.5 * brightness(early),
+            "{} Hz vs {} Hz", brightness(late), brightness(early));
+    }
+
+    #[test]
+    fn a_faster_foot_closes_sooner() {
+        let hat = HiHat::new(SR);
+        assert!(hat.closing_samples(1.0, GRAB_DEFAULT) < hat.closing_samples(0.3, GRAB_DEFAULT));
+    }
+
+    #[test]
+    fn the_grab_knob_sets_the_foot_speed() {
+        let hat = HiHat::new(SR);
+        let t = |grab| hat.closing_samples(0.5, grab) as f32;
+        assert!((t(0.0) / t(GRAB_DEFAULT) - 4.0).abs() < 0.01);
+        assert!((t(GRAB_DEFAULT) / t(1.0) - 4.0).abs() < 0.01);
+    }
+
+    #[test]
+    fn closing_clamps_an_open_hat() {
+        let ring = |choke: bool| {
+            let mut hat = HiHat::new(SR);
+            hat.trigger(1.0);
+            let mut out = render(&mut hat, 9_600, 0.9, 0.0, 0.0);
+            if choke {
+                hat.choke(1.0, GRAB_DEFAULT);
+            }
+            out.extend(render(&mut hat, 9_600, 0.9, 0.0, 0.0));
+            (out, hat)
+        };
+        let ((choked, hat), (free, _)) = (ring(true), ring(false));
+        // 50-100 ms after the plates meet.
+        let tail = 9_600 + hat.closing_samples(1.0, GRAB_DEFAULT) as usize + 2_400..19_200;
+        assert!(rms(&choked[tail.clone()]) < 0.01 * rms(&free[tail]));
+        assert!(!hat.active);
+    }
+
+    #[test]
+    fn a_stick_hit_lifts_the_plates() {
+        let mut hat = HiHat::new(SR);
+        hat.choke(1.0, GRAB_DEFAULT);
+        render(&mut hat, 2_400, 0.9, 0.0, 0.0);
+        hat.trigger(1.0);
+        let after = render(&mut hat, 9_600, 0.9, 0.0, 0.0);
+        let fresh = hit(9_600, 0.9, 0.0, 0.0);
+        // Phases and random sources differ from a fresh hat: only the clamp
+        // (tens of dB) would show.
+        let ratio = rms(&after[4_800..]) / rms(&fresh[4_800..]);
+        assert!((ratio - 1.0).abs() < 0.25, "tail at {ratio} of a fresh hit");
     }
 }

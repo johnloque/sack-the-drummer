@@ -12,7 +12,7 @@ pub mod sequencer;
 pub mod voices;
 
 use params::SackParams;
-use sequencer::{pattern_for_note, pattern_step, StepClock, NUM_STEPS};
+use sequencer::{pattern_for_note, pattern_step, Step, StepClock, NUM_STEPS};
 use engine::Engine;
 use groove::Groove;
 
@@ -185,10 +185,18 @@ impl SackTheDrummer {
         let randomness = self.params.randomness.value();
         self.groove.next_step();
         for voice in 0..NUM_VOICES {
-            if bank.is_step_on(pattern, voice, step) {
-                let delay =
-                    self.groove.delay(step, swing, randomness, samples_per_16th, self.sample_rate);
-                let velocity = self.groove.velocity(velocity, randomness);
+            let kind = bank.step(pattern, voice, step);
+            if kind == Step::Off {
+                continue;
+            }
+            // A choke is humanized like a hit: the hand lands late or early too.
+            let delay =
+                self.groove.delay(step, swing, randomness, samples_per_16th, self.sample_rate);
+            let velocity = self.groove.velocity(velocity, randomness);
+            if kind == Step::Choke {
+                let grab = self.params.grab(voice);
+                self.engine.schedule_choke(voice, velocity, grab, delay);
+            } else {
                 let variation = self.groove.variation(randomness);
                 self.engine.schedule(voice, velocity, variation, delay);
             }

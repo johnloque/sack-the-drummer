@@ -13,9 +13,17 @@
 //! the first ~100 ms then fades slowly. It also adds bit-crushing (relative to
 //! the envelope), asymmetrical clipping and high-frequency bite. `Grit-Buffer`
 //! freezes micro-windows of the crash and loops them erratically.
+//!
+//! A choke (hand grab) damps the whole plate: the excitation dies within tens of
+//! milliseconds and every mode gets the hand's damping on top of its own. Skin
+//! damping grows with the plate's velocity, so with frequency: the highs go
+//! first (a low-pass sliding down) and a brief low thud is left. The skin
+//! touching the vibrating metal adds a short buzz.
 
-use super::cymbal::{FmCluster, Grain};
-use super::{asym_tanh, BandPass, DcBlocker, HighPass, Noise, Resonator, Stick, Variation};
+use super::cymbal::{skin_damping, FmCluster, Grain};
+use super::{
+    asym_tanh, grab_time_scale, BandPass, DcBlocker, HighPass, Noise, Resonator, Stick, Variation,
+};
 
 // ---- Modes (clean metal) -------------------------------------------------------------
 
@@ -180,6 +188,21 @@ const GRIT_FADE_S: f32 = 0.001;
 /// Power of two, long enough for the longest window plus jumps at 192 kHz.
 const GRIT_LEN: usize = 16_384;
 
+// ---- Choke (hand grab) -------------------------------------------------------------
+
+/// Time constant of the grab's damping, from the softest to the firmest grab, at
+/// the default Grab (`grab_time_scale` scales it and the skin's damping).
+const GRAB_TAU_S: (f32, f32) = (0.070, 0.030);
+/// The hand's damping on the whole sound: a 12 dB/oct low-pass sliding, in log
+/// frequency along with the grab, from the first to the second cutoff.
+const GRAB_LP_HZ: (f32, f32) = (12_000.0, 400.0);
+/// The skin buzzing on the vibrating metal: band-passed noise, as loud as the
+/// cymbal was ringing.
+const CONTACT_HZ: f32 = 700.0;
+const CONTACT_Q: f32 = 0.8;
+const CONTACT_TAU_S: f32 = 0.006;
+const CONTACT_LEVEL: f32 = 0.5;
+
 /// Brings the mix to a peak of ~0.4 before the abrasive clipper, where tanh is
 /// still nearly linear: low Abrasiveness stays clean.
 const MIX_GAIN: f32 = 0.075;
@@ -252,6 +275,17 @@ pub struct Crash {
     grit_index: usize,
     grit_fade: usize,
     out_level: f32,
+
+    /// Damping of the hand on the plate: 1 while free, falling to 0 once grabbed.
+    grab: f32,
+    /// Per-sample decay of `grab`: 1 while free.
+    grab_coef: f32,
+    /// The grab's low-pass, following the output while free.
+    damp_a: f32,
+    damp_lp: [f32; 2],
+    contact: BandPass,
+    contact_env: f32,
+    contact_coef: f32,
 }
 
 impl Crash {
@@ -307,6 +341,13 @@ impl Crash {
             grit_index: 0,
             grit_fade: 1,
             out_level: 0.0,
+            grab: 1.0,
+            grab_coef: 1.0,
+            damp_a: 1.0,
+            damp_lp: [0.0; 2],
+            contact: BandPass::default(),
+            contact_env: 0.0,
+            contact_coef: 0.0,
         };
         crash.lay_out_modes();
         crash.set_sample_rate(sample_rate);
@@ -379,6 +420,8 @@ impl Crash {
         self.stick.set_sample_rate(sample_rate);
         self.dc.set_sample_rate(sample_rate);
         self.grit_fade = ((GRIT_FADE_S * sample_rate) as usize).max(1);
+        self.contact.set(CONTACT_HZ, CONTACT_Q, sample_rate);
+        self.contact_coef = decay_coef(CONTACT_TAU_S, sample_rate);
         self.control_counter = 0;
     }
 
@@ -415,6 +458,54 @@ impl Crash {
         self.grit.fill(0.0);
         self.grit_passes = 0;
         self.out_level = 0.0;
+        self.release();
+        self.contact.reset();
+        self.contact_env = 0.0;
+    }
+
+    /// Lets go of the cymbal: the modes get their own ring times back.
+    fn release(&mut self) {
+        if self.is_grabbed() {
+            self.grab = 1.0;
+            self.grab_coef = 1.0;
+            self.tune();
+        }
+    }
+
+    /// Low-pass cutoff for the current `grab`.
+    fn set_damping(&mut self) {
+        let (start, end) = GRAB_LP_HZ;
+        let hz = end * (start / end).powf(self.grab);
+        self.damp_a = 1.0 - (-std::f32::consts::TAU * hz / self.sample_rate).exp();
+    }
+
+    pub fn is_grabbed(&self) -> bool {
+        self.grab_coef < 1.0
+    }
+
+    /// The hand grabs the cymbal, firmer and faster at higher `velocity` and
+    /// sharper at higher `grab` (the Grab knob). A crash that is not ringing stays
+    /// silent; the next hit lets go.
+    pub fn choke(&mut self, velocity: f32, grab: f32) {
+        if !self.active || self.is_grabbed() {
+            return;
+        }
+        let v = velocity.clamp(0.0, 1.0);
+        let scale = grab_time_scale(grab);
+        let tau = (GRAB_TAU_S.0 + (GRAB_TAU_S.1 - GRAB_TAU_S.0) * v) * scale;
+        self.grab_coef = decay_coef(tau, self.sample_rate);
+        self.set_damping();
+        // The hand damps every mode, the highs most (128 coefficients, once per grab).
+        let (sr, ratio) = (self.sample_rate, self.pitch_ratio);
+        for k in 0..MODE_COUNT {
+            let hz = self.mode_hz[k] * ratio;
+            let tau = 1.0 / (1.0 / self.mode_ring[k] + skin_damping(hz) / scale);
+            self.modes[k].set(hz, tau, sr);
+        }
+        // As loud as the plate was moving under the hand.
+        self.contact_env = CONTACT_LEVEL * v.max(MIN_VELOCITY) * self.wash_env * self.velocity;
+        // The loop playing now ends, no new one starts.
+        self.grit_passes = self.grit_passes.min(1);
     }
 
     /// Strikes the cymbal again: a machine hit. The filters keep ringing, the
@@ -429,6 +520,7 @@ impl Crash {
             self.ramp = 0.0;
         }
         self.active = true;
+        self.release();
         self.velocity = velocity;
         self.decay_scale = velocity.max(MIN_VELOCITY).powf(VEL_DECAY_EXP)
             * (1.0 + VAR_DECAY * variation.decay).max(0.5);
@@ -467,6 +559,9 @@ impl Crash {
                 for (coef, &ratio) in self.mode_env_coef.iter_mut().zip(&self.mode_tau_ratio) {
                     *coef = decay_coef(decay_s * ratio, sr);
                 }
+            }
+            if self.is_grabbed() {
+                self.set_damping();
             }
         }
         self.control_counter = (self.control_counter + 1) % CONTROL_PERIOD;
@@ -510,6 +605,7 @@ impl Crash {
         let bloom = self.bloom * self.velocity;
         let wash_amp = self.wash_env * (1.0 - (1.0 - WASH_START) * bloom * fm);
         let body_amp = self.wash_env * BODY_SUSTAIN + self.body_fast * (1.0 - BODY_SUSTAIN);
+        let (body_amp, wash_amp) = (body_amp * self.grab, wash_amp * self.grab);
         self.wash_env *= self.wash_coef;
         self.bloom *= self.bloom_coef;
         self.body_fast *= self.body_fast_coef;
@@ -517,11 +613,13 @@ impl Crash {
         // ---- Modes ------------------------------------------------------------------
         let modal = if fm < 1.0 {
             let hit = self.strike * STRIKE_LEVEL;
+            // A grab stops feeding the modes, which then ring out on their own.
+            let excitation = white * self.grab;
             let mut sum = 0.0;
             for k in 0..MODE_COUNT {
                 // Blooming modes start under their final level and rise as `bloom` falls.
                 let drive = (hit + self.mode_env[k]) * (1.0 - self.mode_bloom[k] * bloom);
-                sum += self.modes[k].process(white * drive * self.hit_gain[k]);
+                sum += self.modes[k].process(excitation * drive * self.hit_gain[k]);
                 self.mode_env[k] *= self.mode_env_coef[k];
             }
             let sum = self.mode_hp.iter_mut().fold(sum, |x, hp| hp.process(x));
@@ -530,6 +628,15 @@ impl Crash {
             0.0
         };
         self.strike *= self.strike_coef;
+        self.grab *= self.grab_coef;
+
+        let contact = if self.contact_env > SILENCE * SILENCE {
+            let c = self.contact.process(white) * self.contact_env;
+            self.contact_env *= self.contact_coef;
+            c
+        } else {
+            0.0
+        };
 
         let noise_level = CLEAN_NOISE_LEVEL + (1.0 - CLEAN_NOISE_LEVEL) * fm;
         let stick = self.stick.process(white) * STICK_LEVEL;
@@ -537,7 +644,8 @@ impl Crash {
             * level
             * noise_level
             + modal
-            + stick * self.velocity)
+            + stick * self.velocity
+            + contact)
             * MIX_GAIN;
 
         // ---- Abrasiveness ------------------------------------------------------------
@@ -546,7 +654,7 @@ impl Crash {
             // Both the crush and the clipper fade in over the first quarter of the
             // knob, so leaving 0 does not jump.
             let fade = (a * CRUSH_FADE).min(1.0);
-            let scale = (self.wash_env * self.velocity * MIX_GAIN).max(1e-6);
+            let scale = (self.wash_env * self.grab * self.velocity * MIX_GAIN).max(1e-6);
             let crushed = (out / scale * self.crush_levels).round() / self.crush_levels * scale;
             out += (crushed - out) * fade;
             // Dividing by sqrt(gain) keeps the peaks within ~2 dB across the knob.
@@ -556,14 +664,26 @@ impl Crash {
             out = self.dc.process(out);
         }
 
+        // ---- Hand damping ------------------------------------------------------------
+        let out = if self.is_grabbed() {
+            self.damp_lp[0] += self.damp_a * (out - self.damp_lp[0]);
+            self.damp_lp[1] += self.damp_a * (self.damp_lp[0] - self.damp_lp[1]);
+            self.damp_lp[1]
+        } else {
+            // Ready to take over without a jump.
+            self.damp_lp = [out; 2];
+            out
+        };
+
         // ---- Grit-Buffer -------------------------------------------------------------
         let out = self.grit_buffer(out, grit);
 
         let out = out * OUTPUT_GAIN;
         self.out_level = out.abs().max(self.out_level * 0.999);
         // The longest modes outlast the wash envelope: wait for the output too.
-        if self.wash_env < SILENCE
+        if self.wash_env * self.grab < SILENCE
             && self.out_level < SILENCE
+            && self.contact_env < SILENCE
             && !self.stick.in_contact()
             && self.grit_passes == 0
         {
@@ -585,6 +705,9 @@ impl Crash {
         let unit = |rng: &mut Noise| 0.5 + 0.5 * rng.next_sample();
 
         if self.grit_passes == 0 {
+            if self.is_grabbed() {
+                return input;
+            }
             let rate = GRIT_RATE_HZ.0 + (GRIT_RATE_HZ.1 - GRIT_RATE_HZ.0) * grit;
             if unit(&mut self.grit_rng) >= rate / sr {
                 return input;
@@ -655,6 +778,7 @@ fn decay_coef(tau_s: f32, sample_rate: f32) -> f32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::voices::GRAB_DEFAULT;
 
     const SR: f32 = 48_000.0;
 
@@ -823,5 +947,107 @@ mod tests {
             crash.next_sample(0.6, 0.3, 0.0);
             assert_eq!(crash.grit_passes, 0);
         }
+    }
+
+    /// A long crash (`abrasive`, `grit`) grabbed 100 ms after the hit at Grab
+    /// `grab`, and the same crash left to ring.
+    fn grabbed(
+        velocity: f32,
+        grab: f32,
+        abrasive: f32,
+        grit: f32,
+    ) -> (Vec<f32>, Vec<f32>, Crash) {
+        let mut crash = Crash::new(SR);
+        crash.trigger(1.0);
+        let mut free = Crash::new(SR);
+        free.trigger(1.0);
+        let n = SR as usize / 10;
+        let mut out = render(&mut crash, n, 0.9, abrasive, grit);
+        crash.choke(velocity, grab);
+        out.extend(render(&mut crash, SR as usize, 0.9, abrasive, grit));
+        (
+            out,
+            render(&mut free, n + SR as usize, 0.9, abrasive, grit),
+            crash,
+        )
+    }
+
+    #[test]
+    fn grab_chokes_the_crash() {
+        for &(abrasive, grit) in &[(0.0, 0.0), (1.0, 0.0), (0.5, 1.0)] {
+            let (choked, free, crash) = grabbed(1.0, GRAB_DEFAULT, abrasive, grit);
+            let at = |x: &[f32], ms: usize| rms(&x[ms * 48..(ms + 50) * 48]);
+            println!(
+                "abrasive {abrasive} grit {grit}: {:.4} vs {:.4} at 300 ms",
+                at(&choked, 300),
+                at(&free, 300)
+            );
+            // The hit itself is untouched.
+            assert_eq!(choked[..4_800], free[..4_800]);
+            assert!(at(&choked, 300) < 0.01 * at(&free, 300));
+            assert!(choked.iter().all(|s| s.is_finite() && s.abs() <= 1.5));
+            assert!(!crash.active, "still ringing a second after the grab");
+        }
+    }
+
+    #[test]
+    fn firmer_grabs_choke_faster() {
+        let tail =
+            |velocity| rms(&grabbed(velocity, GRAB_DEFAULT, 0.0, 0.0).0[7_200..9_600]);
+        assert!(
+            tail(1.0) < 0.5 * tail(0.3),
+            "{} vs {}",
+            tail(1.0),
+            tail(0.3)
+        );
+    }
+
+    #[test]
+    fn the_grab_knob_sets_the_speed() {
+        // 50-100 ms into the grab.
+        let tail = |grab| rms(&grabbed(0.7, grab, 0.0, 0.0).0[7_200..9_600]);
+        let (slow, default, sharp) = (tail(0.0), tail(GRAB_DEFAULT), tail(1.0));
+        println!("grab 0: {slow:.5}, default: {default:.5}, 1: {sharp:.5}");
+        assert!(slow > 2.0 * default);
+        assert!(default > 2.0 * sharp);
+    }
+
+    #[test]
+    fn highs_die_first() {
+        // 20-40 ms into the grab against the same time of the free crash.
+        let (choked, free, _) = grabbed(0.7, GRAB_DEFAULT, 0.0, 0.0);
+        let window = 5_760..6_720;
+        let (choked, free) = (&choked[window.clone()], &free[window]);
+        assert!(
+            brightness(choked) < 0.6 * brightness(free),
+            "{} Hz vs {} Hz",
+            brightness(choked),
+            brightness(free)
+        );
+    }
+
+    #[test]
+    fn grabbing_a_still_crash_is_silent() {
+        let mut crash = Crash::new(SR);
+        crash.choke(1.0, GRAB_DEFAULT);
+        assert!(!crash.is_grabbed());
+        assert!(render(&mut crash, 512, 0.5, 0.0, 0.0)
+            .iter()
+            .all(|&s| s == 0.0));
+    }
+
+    #[test]
+    fn next_hit_lets_go() {
+        let (_, _, mut crash) = grabbed(1.0, GRAB_DEFAULT, 0.0, 0.0);
+        crash.trigger(1.0);
+        assert!(!crash.is_grabbed());
+        let mut fresh = Crash::new(SR);
+        fresh.trigger(1.0);
+        let (after, fresh) = (
+            render(&mut crash, 24_000, 0.9, 0.0, 0.0),
+            render(&mut fresh, 24_000, 0.9, 0.0, 0.0),
+        );
+        let ratio = rms(&after[12_000..]) / rms(&fresh[12_000..]);
+        assert!((ratio - 1.0).abs() < 0.1, "tail at {ratio} of a fresh hit");
     }
 }

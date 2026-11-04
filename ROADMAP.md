@@ -22,12 +22,20 @@
     - [x] Groove: Swing + Humanize on 3 axes (micro-timing, velocity, per-hit timbre variation as the synthesis "round robin": seeded jitter on pitch/decay/filter at each trigger).
     - [x] Kit stereo image / Overheads on the Master bus: fixed kit geometry -> per-voice pan + inter-mic delays, one global amount knob. Mic bleed (Master only, individual outs stay clean) may share the same geometric model.
     - [x] Snare sympathetic buzz: snare wires excited by Kick and Toms hits.
-    - [ ] (Optional) Crash choke / hand grab, triggered from the sequencer or MIDI.
+    - [ ] Choke steps: 3-state steps (off / hit / choke) on the Hi-Hat, Crash and Ride tracks.
+      - [x] Lock-free 3-state step storage, saved with the project (older projects still load).
+      - [x] Crash hand grab.
+      - [x] Ride hand grab.
+      - [x] Hi-Hat closing (both cymbals snapping shut, choked into a hiss).
+      - [x] `Grab` knob on the 3 voices: speed of the choke (x4 slower to x4 faster).
+      - [ ] Hi-Hat: schedule a slow pedal close from the previous step (lookahead), so
+        the chick stays on the grid when the closing outlasts the 24 ms latency.
+      - [ ] (Optional) Choke from MIDI notes.
 
 - [ ] **Phase 4: Vizia Retro Interface**
   - [ ] Design main layout inspired by TR-707 / Sequential Tempest (Dark industrial, orange/red LEDs).
   - [ ] Build custom interactive 16-step grid with subdivision color coding.
-  - [ ] Build custom rotary knob widgets for the 3 sculpting parameters of each voice.
+  - [ ] Build custom rotary knob widgets for the 3 sculpting parameters of each voice (+ Grab on Hi-Hat, Crash, Ride).
   - [ ] Build custom fader widgets for each voice's Level.
   - [ ] Connect GUI interaction to the lock-free audio thread layer.
 

@@ -50,6 +50,27 @@ pub fn render_single(
     (0..(SAMPLE_RATE as f32 * length_s) as usize).map(|_| next() * LEVEL).collect()
 }
 
+/// One accented hit, choked after `grab_s`, then `tail_s` of ring-out.
+#[allow(dead_code)] // Not every example uses it.
+pub fn render_choked(
+    grab_s: f32,
+    tail_s: f32,
+    mut trigger: impl FnMut(f32),
+    mut choke: impl FnMut(),
+    mut next: impl FnMut() -> f32,
+) -> Vec<f32> {
+    trigger(ACCENT_VELOCITY);
+    let grab_at = (SAMPLE_RATE as f32 * grab_s) as usize;
+    (0..grab_at + (SAMPLE_RATE as f32 * tail_s) as usize)
+        .map(|i| {
+            if i == grab_at {
+                choke();
+            }
+            next() * LEVEL
+        })
+        .collect()
+}
+
 /// One bar of 16th notes at 140 BPM (accents on the quarters), then `tail_s`.
 #[allow(dead_code)] // Not every example uses it.
 pub fn render_sixteenths(

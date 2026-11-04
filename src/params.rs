@@ -7,6 +7,7 @@ use nih_plug::prelude::*;
 use std::sync::Arc;
 
 use crate::sequencer::PatternBank;
+use crate::voices::{CRASH, GRAB_DEFAULT, HIHAT, RIDE};
 
 /// Normalized 0..1 control, displayed as a percentage. Each DSP model maps it to
 /// its own internal range.
@@ -61,6 +62,7 @@ fn cutoff(name: &str, default: f32) -> FloatParam {
 
 // ---- Voices ----------------------------------------------------------------
 // Each voice has a mix `level` (fader) plus exactly 3 sculpting controls (knobs).
+// The cymbals that choke also get a `grab` knob: the speed of their chokes.
 
 #[derive(Params)]
 pub struct KickParams {
@@ -120,6 +122,9 @@ pub struct HiHatParams {
     /// Sample-and-hold downsampler grit.
     #[id = "scraping"]
     pub scraping: FloatParam,
+    /// Speed of the foot closing the pedal on a choke step, slow to sharp.
+    #[id = "grab"]
+    pub grab: FloatParam,
 }
 
 #[derive(Params)]
@@ -180,6 +185,9 @@ pub struct CrashParams {
     /// Frozen micro-window of noise looped erratically (sampler read error).
     #[id = "gritbuf"]
     pub grit_buffer: FloatParam,
+    /// Speed of the hand grabbing the cymbal on a choke step, slow to sharp.
+    #[id = "grab"]
+    pub grab: FloatParam,
 }
 
 #[derive(Params)]
@@ -200,6 +208,9 @@ pub struct RideParams {
     /// Audio-rate square-wave gating of the tail.
     #[id = "chop"]
     pub chop: FloatParam,
+    /// Speed of the hand grabbing the cymbal on a choke step, slow to sharp.
+    #[id = "grab"]
+    pub grab: FloatParam,
 }
 
 #[derive(Params)]
@@ -328,7 +339,7 @@ impl Default for SackParams {
                 fx_on_out: fx_on_out("Hi-Hat"),
                 opening: percent("Hi-Hat Opening", 0.2),
                 pitch: FloatParam::new(
-                    "Hi-Hat Pitch/Choke",
+                    "Hi-Hat Pitch",
                     0.0,
                     FloatRange::Linear {
                         min: -12.0,
@@ -339,6 +350,7 @@ impl Default for SackParams {
                 .with_step_size(0.01)
                 .with_unit(" st"),
                 scraping: percent("Hi-Hat Scraping", 0.0),
+                grab: percent("Hi-Hat Grab", GRAB_DEFAULT),
             },
             high_tom: HighTomParams {
                 level: level("High Tom"),
@@ -360,6 +372,7 @@ impl Default for SackParams {
                 decay: percent("Crash Decay", 0.5),
                 abrasiveness: percent("Crash Abrasiveness", 0.0),
                 grit_buffer: percent("Crash Grit-Buffer", 0.0),
+                grab: percent("Crash Grab", GRAB_DEFAULT),
             },
             ride: RideParams {
                 level: level("Ride"),
@@ -367,6 +380,7 @@ impl Default for SackParams {
                 decay: percent("Ride Decay", 0.5),
                 dirt: percent("Ride Dirt", 0.2),
                 chop: percent("Ride Chop/Gating", 0.0),
+                grab: percent("Ride Grab", GRAB_DEFAULT),
             },
             tambourine: TambourineParams {
                 level: level("Tambourine"),
@@ -423,6 +437,16 @@ impl SackParams {
         ][voice]
             .value()
     }
+
+    /// The Grab knob of a voice with a choke step (`GRAB_DEFAULT` for the others).
+    pub fn grab(&self, voice: usize) -> f32 {
+        match voice {
+            HIHAT => self.hihat.grab.value(),
+            CRASH => self.crash.grab.value(),
+            RIDE => self.ride.grab.value(),
+            _ => GRAB_DEFAULT,
+        }
+    }
 }
 
 #[cfg(test)]
@@ -439,9 +463,16 @@ mod tests {
 
         for prefix in ["kick", "snare", "hihat", "htom", "ltom", "crash", "ride", "tamb"] {
             let count = ids.iter().filter(|id| id.starts_with(&format!("{prefix}_"))).count();
-            assert_eq!(count, 5, "{prefix} should expose Level + 3 parameters + FX on Out");
+            // The cymbals that choke add their Grab.
+            let chokes = matches!(prefix, "hihat" | "crash" | "ride");
+            assert_eq!(
+                count,
+                5 + chokes as usize,
+                "{prefix} should expose Level + 3 parameters + FX on Out (+ Grab)"
+            );
             assert!(ids.contains(format!("{prefix}_level").as_str()));
             assert!(ids.contains(format!("{prefix}_fxout").as_str()));
+            assert_eq!(ids.contains(format!("{prefix}_grab").as_str()), chokes);
         }
     }
 }

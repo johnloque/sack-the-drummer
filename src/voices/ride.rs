@@ -5,11 +5,16 @@
 //! the stick on metal: a click and a dense ~20 ms splash of the same metal
 //! across the whole spectrum. `Dirt` raises the FM index and makes the modulators drift chaotically;
 //! `Chop/Gating` chops the tail with an audio-rate square gate.
+//!
+//! A choke (hand grab) adds the hand's damping to every envelope at its own
+//! frequency: the highs go first. The hand holds the bow, not the thick dome,
+//! so the bell resists longest and a short ping is left. The skin touching the
+//! vibrating metal adds a short buzz.
 
 use std::f32::consts::TAU;
 
-use super::cymbal::FmCluster;
-use super::{BandPass, Noise, Stick, Variation};
+use super::cymbal::{skin_damping, FmCluster};
+use super::{grab_time_scale, BandPass, Noise, Stick, Variation};
 
 // ---- Bell ----------------------------------------------------------------------------
 
@@ -126,6 +131,27 @@ const CHOP_EDGE_S: f32 = 0.0005;
 const CHOP_HOLD_S: f32 = 0.030;
 const CHOP_FADE_IN_S: f32 = 0.005;
 
+// ---- Choke (hand grab) ---------------------------------------------------------------
+
+/// Time constant of the hand's damping on a firm grab, besides the skin's
+/// (`skin_damping`): longer than on the crash, a heavier plate. At the default
+/// Grab (`grab_time_scale` scales both).
+const GRAB_TAU_S: f32 = 0.050;
+/// A softer grab presses less skin on the metal: all of the hand's damping
+/// scales from this at velocity 0 up to 1.
+const GRAB_SOFTEST: f32 = 0.3;
+/// The bell partial, in the dome, gets this much less of the hand's damping.
+const GRAB_BELL_SHIELD: f32 = 3.0;
+/// Frequency the wash and the splash, and the sizzle, are damped at.
+const GRAB_WASH_HZ: f32 = 3_000.0;
+const GRAB_SIZZLE_HZ: f32 = 6_500.0;
+/// The skin buzzing on the vibrating metal: band-passed noise, as loud as the
+/// wash was ringing.
+const CONTACT_HZ: f32 = 600.0;
+const CONTACT_Q: f32 = 0.8;
+const CONTACT_TAU_S: f32 = 0.008;
+const CONTACT_LEVEL: f32 = 0.5;
+
 const OUTPUT_GAIN: f32 = 0.44;
 const CONTROL_PERIOD: u32 = 16;
 const SILENCE: f32 = 1e-4;
@@ -189,6 +215,14 @@ pub struct Ride {
     wash: [BandPass; WASH_FORMANTS.len()],
     sizzle: [BandPass; SIZZLE_FORMANTS.len()],
     splash: [BandPass; SPLASH_FORMANTS.len()],
+
+    /// Extra per-sample decay of each envelope under the hand: 1 while free.
+    grab_coefs: [f32; N],
+    wash_grab_coef: f32,
+    sizzle_grab_coef: f32,
+    contact: BandPass,
+    contact_env: f32,
+    contact_coef: f32,
 }
 
 impl Ride {
@@ -241,6 +275,12 @@ impl Ride {
             wash: Default::default(),
             sizzle: Default::default(),
             splash: Default::default(),
+            grab_coefs: [1.0; N],
+            wash_grab_coef: 1.0,
+            sizzle_grab_coef: 1.0,
+            contact: BandPass::default(),
+            contact_env: 0.0,
+            contact_coef: 0.0,
         };
         ride.set_sample_rate(sample_rate);
         ride
@@ -260,6 +300,8 @@ impl Ride {
         self.stick.set_sample_rate(sample_rate);
         self.drift_a = 1.0 - (-TAU * DIRT_DRIFT_HZ / sample_rate).exp();
         self.drift_norm = two_pole_norm(self.drift_a);
+        self.contact.set(CONTACT_HZ, CONTACT_Q, sample_rate);
+        self.contact_coef = decay_coef(CONTACT_TAU_S, sample_rate);
         self.control_counter = 0;
     }
 
@@ -275,6 +317,41 @@ impl Ride {
         self.wash.iter_mut().for_each(BandPass::reset);
         self.sizzle.iter_mut().for_each(BandPass::reset);
         self.splash.iter_mut().for_each(BandPass::reset);
+        self.release();
+        self.contact.reset();
+        self.contact_env = 0.0;
+    }
+
+    fn release(&mut self) {
+        self.grab_coefs = [1.0; N];
+        self.wash_grab_coef = 1.0;
+        self.sizzle_grab_coef = 1.0;
+    }
+
+    pub fn is_grabbed(&self) -> bool {
+        self.wash_grab_coef < 1.0
+    }
+
+    /// The hand grabs the cymbal, firmer and faster at higher `velocity`. A ride
+    /// that is not ringing stays silent; the next hit lets go.
+    pub fn choke(&mut self, velocity: f32, grab: f32) {
+        if !self.active || self.is_grabbed() {
+            return;
+        }
+        let v = velocity.clamp(0.0, 1.0);
+        let firmness = GRAB_SOFTEST + (1.0 - GRAB_SOFTEST) * v;
+        let span = grab_time_scale(grab) * self.sample_rate;
+        let coef = |hz: f32, shield: f32| {
+            (-firmness * (1.0 / GRAB_TAU_S + skin_damping(hz)) / (shield * span)).exp()
+        };
+        for (k, &(hz, _, _, _)) in PARTIALS.iter().enumerate() {
+            let shield = if k == 0 { GRAB_BELL_SHIELD } else { 1.0 };
+            self.grab_coefs[k] = coef(hz * PITCH_SCALE * self.pitch_ratio, shield);
+        }
+        self.wash_grab_coef = coef(GRAB_WASH_HZ * self.pitch_ratio, 1.0);
+        self.sizzle_grab_coef = coef(GRAB_SIZZLE_HZ * self.pitch_ratio, 1.0);
+        // As loud as the plate was moving under the hand.
+        self.contact_env = CONTACT_LEVEL * v.max(MIN_VELOCITY) * self.wash_env * self.wash_gain;
     }
 
     /// Tunes the wash cluster and every formant to `pitch_ratio` (the bell reads
@@ -339,6 +416,7 @@ impl Ride {
             self.modulator_phases = [0.0; N];
         }
         self.active = true;
+        self.release();
         self.velocity = velocity;
         self.ramp = 0.0;
         self.partial_envs = [1.0; N];
@@ -396,7 +474,7 @@ impl Ride {
             self.carrier_phases[k] = (self.carrier_phases[k] + inc).fract();
             self.modulator_phases[k] =
                 (self.modulator_phases[k] + inc * ratio * (1.0 + wobble)).fract();
-            self.partial_envs[k] *= self.partial_coefs[k];
+            self.partial_envs[k] *= self.partial_coefs[k] * self.grab_coefs[k];
         }
 
         // ---- Wash ----------------------------------------------------------------
@@ -410,14 +488,14 @@ impl Ride {
         self.wash_lp[1] += self.wash_lp_a * (self.wash_lp[0] - self.wash_lp[1]);
         let wash = self.wash_lp[1];
         let wash_env = self.wash_env * (self.wash_start + (1.0 - self.wash_start) * ramp);
-        self.wash_env *= self.wash_coef;
+        self.wash_env *= self.wash_coef * self.wash_grab_coef;
         let mut sizzle = 0.0;
         for (bp, &(_, _, gain)) in self.sizzle.iter_mut().zip(&SIZZLE_FORMANTS) {
             sizzle += bp.process(metal) * gain;
         }
         // Rides the attack ramp, so a re-hit swells in like the rest.
         let sizzle = sizzle * self.sizzle_env * ramp * SIZZLE_LEVEL * self.sizzle_gain;
-        self.sizzle_env *= self.sizzle_coef;
+        self.sizzle_env *= self.sizzle_coef * self.sizzle_grab_coef;
 
         // ---- Stick on metal ------------------------------------------------------
         let mut splash = 0.0;
@@ -426,13 +504,22 @@ impl Ride {
         }
         let tick = splash * self.splash_env * ramp * SPLASH_LEVEL * self.splash_gain
             + self.stick.process(white) * STICK_LEVEL;
-        self.splash_env *= self.splash_coef;
+        self.splash_env *= self.splash_coef * self.wash_grab_coef;
+        let contact = if self.contact_env > SILENCE * SILENCE {
+            let c = self.contact.process(white) * self.contact_env;
+            self.contact_env *= self.contact_coef;
+            c
+        } else {
+            0.0
+        };
+        let tick = tick + contact;
 
         let body = bell * BELL_LEVEL + wash * wash_env * WASH_LEVEL * self.wash_gain + sizzle;
         let out = (body * self.chop_gate(chop) + tick) * self.velocity;
 
         if self.partial_envs.iter().all(|&e| e < SILENCE)
             && self.wash_env < SILENCE
+            && self.contact_env < SILENCE
             && !self.stick.in_contact()
         {
             self.active = false;
@@ -497,6 +584,7 @@ fn decay_coef(tau_s: f32, sample_rate: f32) -> f32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::voices::GRAB_DEFAULT;
 
     const SR: f32 = 48_000.0;
 
@@ -686,5 +774,90 @@ mod tests {
                 .count()
         };
         assert!(crossings(1.0) > crossings(0.0));
+    }
+
+    /// A long ride (`dirt`, `chop`) grabbed 300 ms after the hit at Grab `grab`,
+    /// and the same ride left to ring.
+    fn grabbed(velocity: f32, grab: f32, dirt: f32, chop: f32) -> (Vec<f32>, Vec<f32>, Ride) {
+        let mut ride = Ride::new(SR);
+        ride.trigger(1.0);
+        let mut free = Ride::new(SR);
+        free.trigger(1.0);
+        let n = 3 * SR as usize / 10;
+        let mut out = render(&mut ride, n, 0.9, dirt, chop);
+        ride.choke(velocity, grab);
+        out.extend(render(&mut ride, SR as usize, 0.9, dirt, chop));
+        (out, render(&mut free, n + SR as usize, 0.9, dirt, chop), ride)
+    }
+
+    #[test]
+    fn grab_chokes_the_ride() {
+        // A soft hand leaves a little more of the bell.
+        for &(velocity, dirt, chop, left) in
+            &[(1.0, 0.0, 0.0, 0.01), (0.3, 0.0, 0.0, 0.03), (1.0, 1.0, 1.0, 0.01)]
+        {
+            let (choked, free, ride) = grabbed(velocity, GRAB_DEFAULT, dirt, chop);
+            // 300 ms after the grab.
+            let at = |x: &[f32]| rms(&x[28_800..31_200]);
+            println!("velocity {velocity} dirt {dirt} chop {chop}: {:.5} vs {:.4}",
+                at(&choked), at(&free));
+            assert_eq!(choked[..14_400], free[..14_400], "the hit itself changed");
+            assert!(at(&choked) < left * at(&free));
+            assert!(choked.iter().all(|s| s.is_finite() && s.abs() <= 1.5));
+            assert!(!ride.active, "still ringing a second after the grab");
+        }
+    }
+
+    #[test]
+    fn firmer_grabs_choke_faster() {
+        // 100-150 ms into the grab.
+        let tail =
+            |velocity| rms(&grabbed(velocity, GRAB_DEFAULT, 0.0, 0.0).0[19_200..21_600]);
+        assert!(tail(1.0) < 0.5 * tail(0.3), "{} vs {}", tail(1.0), tail(0.3));
+    }
+
+    #[test]
+    fn the_grab_knob_sets_the_speed() {
+        // 100-150 ms into the grab.
+        let tail = |grab| rms(&grabbed(0.7, grab, 0.0, 0.0).0[19_200..21_600]);
+        let (slow, default, sharp) = (tail(0.0), tail(GRAB_DEFAULT), tail(1.0));
+        println!("grab 0: {slow:.5}, default: {default:.5}, 1: {sharp:.5}");
+        assert!(slow > 2.0 * default);
+        assert!(default > 2.0 * sharp);
+    }
+
+    #[test]
+    fn the_bell_resists_the_hand() {
+        let mut ride = Ride::new(SR);
+        ride.trigger(1.0);
+        render(&mut ride, 4_800, 0.9, 0.0, 0.0);
+        let before = ride.partial_envs;
+        ride.choke(1.0, GRAB_DEFAULT);
+        render(&mut ride, 2_400, 0.9, 0.0, 0.0);
+        // 50 ms on, what is left of the bell against the loudest bow partial.
+        let left = |k: usize| ride.partial_envs[k] / before[k];
+        assert!(left(0) > 0.3, "bell at {}", left(0));
+        assert!(left(0) > 10.0 * left(5), "bell {} vs bow {}", left(0), left(5));
+    }
+
+    #[test]
+    fn grabbing_a_still_ride_is_silent() {
+        let mut ride = Ride::new(SR);
+        ride.choke(1.0, GRAB_DEFAULT);
+        assert!(!ride.is_grabbed());
+        assert!(render(&mut ride, 512, 0.5, 0.0, 0.0).iter().all(|&s| s == 0.0));
+    }
+
+    #[test]
+    fn next_hit_lets_go() {
+        let (_, _, mut ride) = grabbed(1.0, GRAB_DEFAULT, 0.0, 0.0);
+        ride.trigger(1.0);
+        assert!(!ride.is_grabbed());
+        let mut fresh = Ride::new(SR);
+        fresh.trigger(1.0);
+        let after = render(&mut ride, 24_000, 0.9, 0.0, 0.0);
+        let fresh = render(&mut fresh, 24_000, 0.9, 0.0, 0.0);
+        let ratio = rms(&after[12_000..]) / rms(&fresh[12_000..]);
+        assert!((ratio - 1.0).abs() < 0.1, "tail at {ratio} of a fresh hit");
     }
 }

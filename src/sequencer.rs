@@ -1,14 +1,15 @@
 //! Lock-free pattern memory and the host-synced 16th-note clock.
 //!
-//! Every track of every pattern is a `u16` bitmask (bit `n` = step `n + 1`) stored in an
-//! `AtomicU16`, so the GUI can toggle steps and the audio thread can read them without locks or
-//! allocations.
+//! Every track of every pattern is one `AtomicU32` holding 2 bits per step (a `Step`), so the GUI
+//! can edit steps and the audio thread can read them without locks or allocations, and a step is
+//! never seen half-changed (a hit and a choke at once).
 
 use nih_plug::params::persist::PersistentField;
 use serde::{Deserialize, Serialize};
-use std::sync::atomic::{AtomicU16, AtomicU8, Ordering};
+use std::sync::atomic::{AtomicU16, AtomicU32, AtomicU8, Ordering};
 use std::sync::Arc;
 
+use crate::voices::can_choke;
 use crate::NUM_VOICES;
 
 pub const NUM_STEPS: usize = 16;
@@ -25,12 +26,43 @@ pub fn pattern_for_note(note: u8) -> Option<usize> {
     (idx < NUM_PATTERNS).then_some(idx)
 }
 
+/// What a track plays on one step. The hi-hat, crash and ride also have `Choke`: the hand grabs
+/// the cymbal (the hat's two cymbals snap shut).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Step {
+    Off = 0,
+    Hit = 1,
+    Choke = 2,
+}
+
+impl Step {
+    fn from_bits(bits: u32) -> Self {
+        match bits {
+            1 => Self::Hit,
+            2 => Self::Choke,
+            _ => Self::Off,
+        }
+    }
+
+    /// The next value when the step is clicked: off, hit, then choke if the voice has one.
+    pub fn cycled(self, voice: usize) -> Self {
+        match self {
+            Self::Off => Self::Hit,
+            Self::Hit if can_choke(voice) => Self::Choke,
+            Self::Hit | Self::Choke => Self::Off,
+        }
+    }
+}
+
 /// Plain-data snapshot of the bank, used only for (de)serializing the DAW project state.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PatternState {
     pub active: u8,
-    /// `tracks[pattern][voice]` step bitmask.
+    /// `tracks[pattern][voice]` hit bitmask.
     pub tracks: [[u16; NUM_VOICES]; NUM_PATTERNS],
+    /// `chokes[pattern][voice]` choke bitmask. Missing in projects saved before chokes existed.
+    #[serde(default)]
+    pub chokes: [[u16; NUM_VOICES]; NUM_PATTERNS],
     /// `accents[pattern]` step bitmask (global accent lane, TR-707 style).
     pub accents: [u16; NUM_PATTERNS],
 }
@@ -41,7 +73,8 @@ pub struct PatternState {
 /// through these stores, so only atomicity matters.
 pub struct PatternBank {
     active: AtomicU8,
-    tracks: [[AtomicU16; NUM_VOICES]; NUM_PATTERNS],
+    /// `tracks[pattern][voice]`: 2 bits per step, step `n` at bits `2n..2n + 2`.
+    tracks: [[AtomicU32; NUM_VOICES]; NUM_PATTERNS],
     accents: [AtomicU16; NUM_PATTERNS],
 }
 
@@ -65,50 +98,100 @@ impl PatternBank {
         self.active.store(pattern as u8, Ordering::Relaxed);
     }
 
-    pub fn track_mask(&self, pattern: usize, voice: usize) -> u16 {
-        self.tracks[pattern][voice].load(Ordering::Relaxed)
+    pub fn step(&self, pattern: usize, voice: usize, step: usize) -> Step {
+        let track = self.tracks[pattern][voice].load(Ordering::Relaxed);
+        Step::from_bits((track >> step_shift(step)) & STEP_MASK)
     }
 
     pub fn accent_mask(&self, pattern: usize) -> u16 {
         self.accents[pattern].load(Ordering::Relaxed)
     }
 
-    pub fn is_step_on(&self, pattern: usize, voice: usize, step: usize) -> bool {
-        self.track_mask(pattern, voice) & step_bit(step) != 0
-    }
-
     pub fn is_accent(&self, pattern: usize, step: usize) -> bool {
         self.accent_mask(pattern) & step_bit(step) != 0
     }
 
-    /// Flips one step. A single `fetch_xor` cannot lose concurrent edits to other steps.
-    pub fn toggle_step(&self, pattern: usize, voice: usize, step: usize) {
-        self.tracks[pattern][voice].fetch_xor(step_bit(step), Ordering::Relaxed);
+    /// Sets one step (a choke on a voice without one turns it off). A compare-and-swap loop
+    /// cannot lose concurrent edits to other steps.
+    pub fn set_step(&self, pattern: usize, voice: usize, step: usize, value: Step) {
+        let value = if value == Step::Choke && !can_choke(voice) {
+            Step::Off
+        } else {
+            value
+        };
+        self.update_step(pattern, voice, step, |_| value);
+    }
+
+    /// What a click on the step does: see `Step::cycled`.
+    pub fn cycle_step(&self, pattern: usize, voice: usize, step: usize) {
+        self.update_step(pattern, voice, step, |old| old.cycled(voice));
+    }
+
+    fn update_step(&self, pattern: usize, voice: usize, step: usize, f: impl Fn(Step) -> Step) {
+        let shift = step_shift(step);
+        let _ = self.tracks[pattern][voice].try_update(
+            Ordering::Relaxed,
+            Ordering::Relaxed,
+            |track| {
+                let new = f(Step::from_bits((track >> shift) & STEP_MASK)) as u32;
+                Some(track & !(STEP_MASK << shift) | new << shift)
+            },
+        );
     }
 
     pub fn toggle_accent(&self, pattern: usize, step: usize) {
         self.accents[pattern].fetch_xor(step_bit(step), Ordering::Relaxed);
     }
 
+    /// Steps of one track holding `value`, as a bitmask.
+    fn step_mask(&self, pattern: usize, voice: usize, value: Step) -> u16 {
+        (0..NUM_STEPS)
+            .filter(|&step| self.step(pattern, voice, step) == value)
+            .fold(0, |mask, step| mask | step_bit(step))
+    }
+
     pub fn snapshot(&self) -> PatternState {
+        let masks =
+            |value| std::array::from_fn(|p| std::array::from_fn(|v| self.step_mask(p, v, value)));
         PatternState {
             active: self.active_pattern() as u8,
-            tracks: std::array::from_fn(|p| std::array::from_fn(|v| self.track_mask(p, v))),
+            tracks: masks(Step::Hit),
+            chokes: masks(Step::Choke),
             accents: std::array::from_fn(|p| self.accent_mask(p)),
         }
     }
 
+    /// A step both hit and choked in the state plays the hit; chokes on voices without one are
+    /// dropped.
     pub fn restore(&self, state: &PatternState) {
         self.set_active_pattern((state.active as usize).min(NUM_PATTERNS - 1));
-        for (pattern, masks) in self.tracks.iter().zip(&state.tracks) {
-            for (track, &mask) in pattern.iter().zip(masks) {
-                track.store(mask, Ordering::Relaxed);
+        for (p, pattern) in self.tracks.iter().enumerate() {
+            for (voice, track) in pattern.iter().enumerate() {
+                let (hits, chokes) = (state.tracks[p][voice], state.chokes[p][voice]);
+                let word = (0..NUM_STEPS).fold(0, |word, step| {
+                    let value = if hits & step_bit(step) != 0 {
+                        Step::Hit
+                    } else if chokes & step_bit(step) != 0 && can_choke(voice) {
+                        Step::Choke
+                    } else {
+                        Step::Off
+                    };
+                    word | (value as u32) << step_shift(step)
+                });
+                track.store(word, Ordering::Relaxed);
             }
         }
         for (accent, &mask) in self.accents.iter().zip(&state.accents) {
             accent.store(mask, Ordering::Relaxed);
         }
     }
+}
+
+const STEP_MASK: u32 = 0b11;
+
+fn step_shift(step: usize) -> u32 {
+    debug_assert!(step < NUM_STEPS);
+    2 * step as u32
 }
 
 fn step_bit(step: usize) -> u16 {
@@ -226,6 +309,7 @@ pub fn pattern_step(abs_16th: i64) -> usize {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::voices::{CRASH, HIHAT, KICK, RIDE, SNARE};
     use nih_plug::params::persist::{deserialize_field, serialize_field};
 
     #[test]
@@ -237,23 +321,60 @@ mod tests {
     }
 
     #[test]
-    fn toggle_and_read_steps() {
+    fn set_and_read_steps() {
         let bank = PatternBank::default();
-        bank.toggle_step(2, 5, 15);
+        bank.set_step(2, 5, 15, Step::Hit);
         bank.toggle_accent(2, 0);
-        assert!(bank.is_step_on(2, 5, 15));
-        assert!(!bank.is_step_on(2, 5, 14));
-        assert!(!bank.is_step_on(1, 5, 15));
+        assert_eq!(bank.step(2, 5, 15), Step::Hit);
+        assert_eq!(bank.step(2, 5, 14), Step::Off);
+        assert_eq!(bank.step(1, 5, 15), Step::Off);
         assert!(bank.is_accent(2, 0));
-        bank.toggle_step(2, 5, 15);
-        assert!(!bank.is_step_on(2, 5, 15));
+        bank.set_step(2, 5, 14, Step::Choke);
+        assert_eq!(bank.step(2, 5, 15), Step::Hit, "neighbour step changed");
+        bank.set_step(2, 5, 15, Step::Off);
+        assert_eq!(bank.step(2, 5, 15), Step::Off);
+        assert_eq!(bank.step(2, 5, 14), Step::Choke);
+    }
+
+    #[test]
+    fn clicks_cycle_through_the_voice_steps() {
+        let bank = PatternBank::default();
+        let clicks = |voice| {
+            (0..4)
+                .map(|_| {
+                    bank.cycle_step(0, voice, 7);
+                    bank.step(0, voice, 7)
+                })
+                .collect::<Vec<_>>()
+        };
+        for voice in [HIHAT, CRASH, RIDE] {
+            assert_eq!(
+                clicks(voice),
+                [Step::Hit, Step::Choke, Step::Off, Step::Hit]
+            );
+        }
+        assert_eq!(clicks(KICK), [Step::Hit, Step::Off, Step::Hit, Step::Off]);
+    }
+
+    #[test]
+    fn only_cymbals_choke() {
+        let bank = PatternBank::default();
+        bank.set_step(0, SNARE, 3, Step::Choke);
+        assert_eq!(bank.step(0, SNARE, 3), Step::Off);
+        let mut state = bank.snapshot();
+        state.chokes[0][SNARE] = 1 << 3;
+        state.chokes[0][CRASH] = 1 << 3;
+        bank.restore(&state);
+        assert_eq!(bank.step(0, SNARE, 3), Step::Off);
+        assert_eq!(bank.step(0, CRASH, 3), Step::Choke);
     }
 
     #[test]
     fn state_roundtrip() {
         let bank = Arc::new(PatternBank::default());
-        bank.toggle_step(0, 0, 0);
-        bank.toggle_step(3, 7, 12);
+        bank.set_step(0, 0, 0, Step::Hit);
+        bank.set_step(3, 7, 12, Step::Hit);
+        bank.set_step(3, CRASH, 15, Step::Choke);
         bank.toggle_accent(1, 4);
         bank.set_active_pattern(2);
 
@@ -262,6 +383,17 @@ mod tests {
         restored.set(deserialize_field::<PatternState>(&json).unwrap());
 
         assert_eq!(restored.snapshot(), bank.snapshot());
+        assert_eq!(restored.step(3, CRASH, 15), Step::Choke);
+    }
+
+    #[test]
+    fn projects_saved_before_chokes_still_load() {
+        // A state as saved before the `chokes` field existed.
+        let json = r#"{"active":1,"tracks":[[5,0,0,0,0,0,0,0],[0,0,0,0,0,0,0,0],
+            [0,0,0,0,0,0,0,0],[0,0,0,0,0,0,0,0]],"accents":[0,0,0,0]}"#;
+        let state = deserialize_field::<PatternState>(json).unwrap();
+        assert_eq!(state.tracks[0][0], 0b101);
+        assert_eq!(state.chokes, [[0; NUM_VOICES]; NUM_PATTERNS]);
     }
 
     #[test]

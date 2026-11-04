@@ -26,8 +26,9 @@ The plugin synthesizes 8 distinct physical drum channels. Each channel exposes t
 
 3. **Hi-Hat** (Continuous metallic cluster / Filtered noise)
    - `Opening`: Continuous transition from an ultra-short choked tick to a wide, long, sizzling open hat.
-   - `Pitch/Choke`: Shunts the internal frequencies of the metallic cluster up or down.
+   - `Pitch`: Shunts the internal frequencies of the metallic cluster up or down.
    - `Scraping`: Introduces an internal sample-and-hold downsampler that forces the hat to sound like it is being scraped or bitcrushed in real-time, stripping away the high-end polish for a lo-fi grit.
+   - `Grab`: Speed of the foot closing the pedal on a choke step, from a slow, long hiss to a snapped chick.
 
 4. **High Tom** (Resonant pitch-dropped triangle oscillator)
    - `Decay`: Controls the ring time of the resonant low-mid body.
@@ -43,11 +44,13 @@ The plugin synthesizes 8 distinct physical drum channels. Each channel exposes t
    - `Decay`: Controls the long wash and fadeout of the cymbal.
    - `Abrasiveness`: Introduces digital dirt, analog clipping, and aggressive high-frequency bite.
    - `Grit-Buffer`: Simulates a broken vintage sampler read-error, freezing a tiny micro-window of the crash's noise and looping it erratically to create a glitchy, industrial texture.
+   - `Grab`: Speed of the hand grabbing the cymbal on a choke step, from a hand barely touching it to a sharp pinch.
 
 7. **Ride** (Inharmonic metallic FM bell simulation)
    - `Decay`: Controls the ring and decay of the metal cymbal body.
    - `Dirt`: Controls modulation depth to inject industrial, unstable harmonic overtones.
    - `Chop/Gating`: Applies an internal high-speed square-wave tremolo (audio-rate gating) to chop the tail of the ride into rhythmic, mechanical slivers.
+   - `Grab`: Speed of the hand grabbing the cymbal on a choke step, from a hand barely touching it to a sharp pinch.
 
 8. **Tambourine / Shaker Hybride** (Granular noise model)
    - `Decay`: Controls the overall decay of the shaker roll or tambourine hit.
@@ -68,6 +71,7 @@ The plugin synthesizes 8 distinct physical drum channels. Each channel exposes t
 
 ## 5. Sequencer & Pattern Control
 - **Grid:** 16-step sequencer matrix for the 8 tracks.
+- **Choke steps:** on the Hi-Hat, Crash and Ride tracks a step has 3 values, off / hit / choke (clicking cycles through them). A choke is the hand grabbing the crash or ride, or the hi-hat's two cymbals snapping shut and choking the sound into a hiss. It follows the Groove and the accents like a hit. Each of the 3 voices has a `Grab` knob for the speed of its chokes, from a hand barely touching the cymbal (or a slow foot) to a sharp pinch.
 - **Memory:** 4 distinct patterns (A, B, C, D) stored inside the plugin state.
 - **DAW Synchronization:** State must be serialized/saved within the DAW project.
 - **Pattern Recall:** Switching patterns (A to D) is triggered via incoming DAW MIDI notes (C1 = Pat A, C#1 = Pat B, D1 = Pat C, D#1 = Pat D).

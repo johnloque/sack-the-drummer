@@ -5,7 +5,7 @@
 
 use crate::fx::{Bleed, FxChain, FxControls, Overheads};
 use crate::params::SackParams;
-use crate::voices::{Variation, Voices};
+use crate::voices::{Variation, Voices, GRAB_DEFAULT};
 use crate::NUM_VOICES;
 
 /// Hits waiting for their (swing / humanization) delay. Far more than 8 voices
@@ -25,6 +25,10 @@ struct PendingHit {
     voice: usize,
     velocity: f32,
     variation: Variation,
+    /// A choke instead of a hit.
+    choke: bool,
+    /// The choke's Grab knob.
+    grab: f32,
     /// Samples left before the hit starts.
     delay: u32,
 }
@@ -89,19 +93,47 @@ impl Engine {
 
     /// Starts a hit `delay` samples from now (0 = before the next frame).
     pub fn schedule(&mut self, voice: usize, velocity: f32, variation: Variation, delay: u32) {
-        if delay == 0 {
-            self.voices.trigger(voice, velocity, variation);
-        } else if self.pending_len < MAX_PENDING {
-            self.pending[self.pending_len] = PendingHit {
-                voice,
-                velocity,
-                variation,
-                delay,
-            };
+        self.push(PendingHit {
+            voice,
+            velocity,
+            variation,
+            choke: false,
+            grab: GRAB_DEFAULT,
+            delay,
+        });
+    }
+
+    /// Chokes a cymbal at Grab `grab`, `delay` samples from now (0 = before the
+    /// next frame). The hi-hat's pedal starts closing early so the plates meet
+    /// then (the latency reported for the Groove leaves room for it, unless a slow
+    /// Grab closes for longer).
+    pub fn schedule_choke(&mut self, voice: usize, velocity: f32, grab: f32, delay: u32) {
+        let delay = delay.saturating_sub(self.voices.choke_lead(voice, velocity, grab));
+        self.push(PendingHit {
+            voice,
+            velocity,
+            variation: Variation::NONE,
+            choke: true,
+            grab,
+            delay,
+        });
+    }
+
+    fn push(&mut self, hit: PendingHit) {
+        if hit.delay > 0 && self.pending_len < MAX_PENDING {
+            self.pending[self.pending_len] = hit;
             self.pending_len += 1;
         } else {
-            // Queue full: play it early rather than lose it.
-            self.voices.trigger(voice, velocity, variation);
+            // Due now, or the queue is full: play it early rather than lose it.
+            self.fire(hit);
+        }
+    }
+
+    fn fire(&mut self, hit: PendingHit) {
+        if hit.choke {
+            self.voices.choke(hit.voice, hit.velocity, hit.grab);
+        } else {
+            self.voices.trigger(hit.voice, hit.velocity, hit.variation);
         }
     }
 
@@ -144,13 +176,8 @@ impl Engine {
         while i < self.pending_len {
             let hit = &mut self.pending[i];
             if hit.delay == 0 {
-                let PendingHit {
-                    voice,
-                    velocity,
-                    variation,
-                    ..
-                } = *hit;
-                self.voices.trigger(voice, velocity, variation);
+                let hit = *hit;
+                self.fire(hit);
                 self.pending_len -= 1;
                 self.pending[i] = self.pending[self.pending_len];
             } else {
@@ -164,7 +191,7 @@ impl Engine {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::voices::KICK;
+    use crate::voices::{CRASH, HIHAT, KICK};
 
     fn engine_and_params() -> (Engine, SackParams) {
         let params = SackParams::default();
@@ -192,6 +219,29 @@ mod tests {
         let (mut engine, params) = engine_and_params();
         engine.schedule(KICK, 1.0, Variation::NONE, 100);
         assert_eq!(first_sound(&mut engine, &params), now + 100);
+    }
+
+    #[test]
+    fn scheduled_choke_waits_for_its_delay() {
+        let (mut engine, params) = engine_and_params();
+        engine.trigger(CRASH, 1.0);
+        engine.schedule_choke(CRASH, 1.0, GRAB_DEFAULT, 100);
+        for _ in 0..100 {
+            engine.next_frame(&params);
+        }
+        assert!(!engine.voices.crash.is_grabbed(), "choked before its delay");
+        engine.next_frame(&params);
+        assert!(engine.voices.crash.is_grabbed());
+        assert_eq!(engine.pending_len, 0);
+    }
+
+    #[test]
+    fn hat_pedal_closes_ahead_of_its_step() {
+        let (mut engine, _) = engine_and_params();
+        let lead = engine.voices.choke_lead(HIHAT, 0.7, 0.3);
+        assert!(lead > engine.voices.choke_lead(HIHAT, 0.7, GRAB_DEFAULT));
+        engine.schedule_choke(HIHAT, 0.7, 0.3, 2_000);
+        assert_eq!(engine.pending[0].delay, 2_000 - lead);
     }
 
     #[test]
