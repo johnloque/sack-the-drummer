@@ -269,6 +269,11 @@ pub struct SackParams {
     #[id = "roomsize"]
     pub room_size: FloatParam,
 
+    /// Kit stereo image on the Master: from a centred mono kit to a spaced pair
+    /// of overhead mics.
+    #[id = "overheads"]
+    pub overheads: FloatParam,
+
     /// Final master output gain, applied after saturation.
     #[id = "master"]
     pub master_gain: FloatParam,
@@ -369,6 +374,7 @@ impl Default for SackParams {
             clipper: percent("Clipper", 0.0),
             room_amount: percent("Room Amount", 0.15),
             room_size: percent("Room Size", 0.3),
+            overheads: percent("Overheads", 0.0),
             master_gain: FloatParam::new(
                 "Master Gain",
                 util::db_to_gain(0.0),

@@ -1,14 +1,17 @@
 //! Global FX: the chain that colours the Master bus and, one instance per voice,
 //! the individual outputs whose "FX on Out" toggle is on.
 //!
-//! Order: Room -> Saturation -> Clipper -> HPF -> LPF -> Master Gain.
+//! Order: Room -> Saturation -> Clipper -> HPF -> LPF -> Master Gain. The Master
+//! chain is fed by the Overheads' stereo image of the kit.
 
 mod filter;
+mod overheads;
 mod room;
 mod shaper;
 
 use crate::params::SackParams;
 use filter::{Butterworth4, FilterMode};
+pub use overheads::Overheads;
 use room::Room;
 use shaper::Shaper;
 
@@ -23,6 +26,8 @@ pub struct FxControls {
     pub room_amount: f32,
     pub room_size: f32,
     pub gain: f32,
+    /// Master only: the per-voice chains take a single voice, centred.
+    pub overheads: f32,
 }
 
 impl FxControls {
@@ -35,6 +40,7 @@ impl FxControls {
             room_amount: params.room_amount.smoothed.next(),
             room_size: params.room_size.smoothed.next(),
             gain: params.master_gain.smoothed.next(),
+            overheads: params.overheads.smoothed.next(),
         }
     }
 }

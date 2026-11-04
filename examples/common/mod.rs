@@ -72,13 +72,22 @@ pub fn render_sixteenths(
 
 /// Writes the file and returns its peak in dBFS.
 pub fn write_wav(path: &Path, samples: &[f32]) -> std::io::Result<f32> {
-    fs::write(path, wav_16bit_mono(samples, SAMPLE_RATE))?;
+    fs::write(path, wav_16bit(samples, 1, SAMPLE_RATE))?;
     let peak = samples.iter().fold(0.0f32, |m, s| m.max(s.abs()));
     Ok(20.0 * peak.log10())
 }
 
-/// Minimal RIFF/WAVE writer (PCM, 16-bit, mono).
-fn wav_16bit_mono(samples: &[f32], sample_rate: u32) -> Vec<u8> {
+/// Writes the stereo file and returns its peak in dBFS.
+#[allow(dead_code)]
+pub fn write_wav_stereo(path: &Path, frames: &[[f32; 2]]) -> std::io::Result<f32> {
+    let samples: Vec<f32> = frames.iter().flatten().copied().collect();
+    fs::write(path, wav_16bit(&samples, 2, SAMPLE_RATE))?;
+    let peak = samples.iter().fold(0.0f32, |m, s| m.max(s.abs()));
+    Ok(20.0 * peak.log10())
+}
+
+/// Minimal RIFF/WAVE writer (PCM, 16-bit, interleaved `channels`).
+fn wav_16bit(samples: &[f32], channels: u16, sample_rate: u32) -> Vec<u8> {
     let data_len = (samples.len() * 2) as u32;
     let mut wav = Vec::with_capacity(44 + data_len as usize);
     wav.extend_from_slice(b"RIFF");
@@ -86,10 +95,10 @@ fn wav_16bit_mono(samples: &[f32], sample_rate: u32) -> Vec<u8> {
     wav.extend_from_slice(b"WAVEfmt ");
     wav.extend_from_slice(&16u32.to_le_bytes()); // fmt chunk size
     wav.extend_from_slice(&1u16.to_le_bytes()); // PCM
-    wav.extend_from_slice(&1u16.to_le_bytes()); // channels
+    wav.extend_from_slice(&channels.to_le_bytes());
     wav.extend_from_slice(&sample_rate.to_le_bytes());
-    wav.extend_from_slice(&(sample_rate * 2).to_le_bytes()); // byte rate
-    wav.extend_from_slice(&2u16.to_le_bytes()); // block align
+    wav.extend_from_slice(&(sample_rate * 2 * channels as u32).to_le_bytes()); // byte rate
+    wav.extend_from_slice(&(2 * channels).to_le_bytes()); // block align
     wav.extend_from_slice(&16u16.to_le_bytes()); // bits per sample
     wav.extend_from_slice(b"data");
     wav.extend_from_slice(&data_len.to_le_bytes());

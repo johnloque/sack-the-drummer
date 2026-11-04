@@ -5,8 +5,9 @@
 //! files of the Master mix (left channel; all voices at their default -6 dB Level,
 //! then 6 dB of headroom) to `target/renders/patterns/`, then the rock beat through
 //! a few global FX settings and sweeps to `target/renders/fx/`, and a few beats
-//! swung and humanized by the plugin's Groove to `target/renders/groove/`, and
-//! the rock beat across the Artillery macro to `target/renders/artillery/`.
+//! swung and humanized by the plugin's Groove to `target/renders/groove/`, the
+//! rock beat across the Artillery macro to `target/renders/artillery/`, and every
+//! beat in stereo through the Overheads to `target/renders/overheads/`.
 //!
 //! Each row is one voice over a 16-step bar: `X` an accent (velocity 1.0 at the
 //! default Artillery), `x` a normal hit (0.7), `.` a rest; spaces only group the
@@ -410,8 +411,13 @@ fn parse(steps: &str) -> [Option<bool>; 16] {
 }
 
 /// Plays the groove straight on the grid, or through the plugin's Groove with `feel`,
-/// at the given Artillery.
-fn render(groove: &Groove, automate: Automation, feel: Option<Feel>, artillery: f32) -> Vec<f32> {
+/// at the given Artillery: the stereo Master.
+fn render(
+    groove: &Groove,
+    automate: Automation,
+    feel: Option<Feel>,
+    artillery: f32,
+) -> Vec<[f32; 2]> {
     let params = SackParams::default();
     params.artillery.smoothed.reset(artillery);
     // Outside a host nothing initializes the smoothers: start them on the defaults.
@@ -427,6 +433,7 @@ fn render(groove: &Groove, automate: Automation, feel: Option<Feel>, artillery: 
         &params.clipper,
         &params.room_amount,
         &params.room_size,
+        &params.overheads,
         &params.master_gain,
     ] {
         param.smoothed.reset(param.value());
@@ -435,9 +442,9 @@ fn render(groove: &Groove, automate: Automation, feel: Option<Feel>, artillery: 
     let mut humanizer = Humanizer::default();
     let step_s = 60.0 / groove.bpm as f64 / 4.0;
     let mut samples = Vec::new();
-    let next_frame = |engine: &mut Engine, samples: &mut Vec<f32>| {
+    let next_frame = |engine: &mut Engine, samples: &mut Vec<[f32; 2]>| {
         automate(&params, samples.len() as f32 / SR);
-        samples.push(engine.next_frame(&params).master[0] * HEADROOM);
+        samples.push(engine.next_frame(&params).master.map(|s| s * HEADROOM));
     };
 
     for (b, bar) in groove.bars.iter().enumerate() {
@@ -481,10 +488,15 @@ fn render(groove: &Groove, automate: Automation, feel: Option<Feel>, artillery: 
     samples
 }
 
+/// The left channel: L = R until the Overheads open the image.
+fn left(frames: &[[f32; 2]]) -> Vec<f32> {
+    frames.iter().map(|f| f[0]).collect()
+}
+
 fn main() -> std::io::Result<()> {
     let dir = common::out_dir("patterns")?;
     for groove in GROOVES {
-        let samples = render(groove, |_, _| {}, None, DEFAULT_ARTILLERY);
+        let samples = left(&render(groove, |_, _| {}, None, DEFAULT_ARTILLERY));
         let peak = common::write_wav(&dir.join(format!("{}.wav", groove.name)), &samples)?;
         println!(
             "{:<26} {:>3} BPM  {} bars  peak {peak:+.1} dBFS",
@@ -497,7 +509,7 @@ fn main() -> std::io::Result<()> {
 
     let dir = common::out_dir("fx")?;
     for take in FX_TAKES {
-        let samples = render(&GROOVES[0], take.automate, None, DEFAULT_ARTILLERY);
+        let samples = left(&render(&GROOVES[0], take.automate, None, DEFAULT_ARTILLERY));
         let peak = common::write_wav(&dir.join(format!("{}.wav", take.name)), &samples)?;
         println!("{:<26} peak {peak:+.1} dBFS", take.name);
     }
@@ -506,7 +518,7 @@ fn main() -> std::io::Result<()> {
     let dir = common::out_dir("groove")?;
     for take in GROOVE_TAKES {
         let groove = &GROOVES[take.groove];
-        let samples = render(groove, |_, _| {}, Some(take.feel), DEFAULT_ARTILLERY);
+        let samples = left(&render(groove, |_, _| {}, Some(take.feel), DEFAULT_ARTILLERY));
         let peak = common::write_wav(&dir.join(format!("{}.wav", take.name)), &samples)?;
         println!(
             "{:<26} swing {:.2} randomness {:.2}  peak {peak:+.1} dBFS",
@@ -517,12 +529,34 @@ fn main() -> std::io::Result<()> {
 
     let dir = common::out_dir("artillery")?;
     for artillery in ARTILLERY_TAKES {
-        let samples = render(&GROOVES[0], |_, _| {}, None, artillery);
+        let samples = left(&render(&GROOVES[0], |_, _| {}, None, artillery));
         let name = format!("rock_artillery_{:03}", (artillery * 100.0).round() as u32);
         let peak = common::write_wav(&dir.join(format!("{name}.wav")), &samples)?;
         let rms = (samples.iter().map(|s| s * s).sum::<f32>() / samples.len() as f32).sqrt();
         println!("{name:<26} peak {peak:+.1} dBFS  rms {:+.1} dBFS", 20.0 * rms.log10());
     }
-    println!("\nWrote {} files to {}", ARTILLERY_TAKES.len(), dir.display());
+    println!("\nWrote {} files to {}\n", ARTILLERY_TAKES.len(), dir.display());
+
+    // Stereo: every groove through the full overhead image, the rock beat at 50% too.
+    let dir = common::out_dir("overheads")?;
+    let full: Automation = |p, _| set(&p.overheads, 1.0);
+    let half: Automation = |p, _| set(&p.overheads, 0.5);
+    let takes = GROOVES
+        .iter()
+        .map(|g| (g, full, format!("{}_100", g.name)))
+        .chain([(&GROOVES[0], half, format!("{}_050", GROOVES[0].name))]);
+    let mut count = 0;
+    for (groove, automate, name) in takes {
+        let frames = render(groove, automate, None, DEFAULT_ARTILLERY);
+        let peak = common::write_wav_stereo(&dir.join(format!("{name}.wav")), &frames)?;
+        // Side over mid energy: 0 for a mono kit.
+        let (mid, side) = frames.iter().fold((0.0, 0.0), |(m, s), [l, r]| {
+            (m + (l + r) * (l + r), s + (l - r) * (l - r))
+        });
+        let width = 10.0 * (side / mid).log10();
+        println!("{name:<30} peak {peak:+.1} dBFS  side/mid {width:+.1} dB");
+        count += 1;
+    }
+    println!("\nWrote {count} files to {}", dir.display());
     Ok(())
 }
