@@ -282,8 +282,8 @@ pub struct SackParams {
     #[id = "random"]
     pub randomness: FloatParam,
 
-    /// Macro: scales velocity, accent contrast and saturation from a soft player
-    /// to a heavy-hitting punk drummer.
+    /// Macro: scales velocity and accent contrast from a soft player to a
+    /// heavy-hitting punk drummer.
     #[id = "artillery"]
     pub artillery: FloatParam,
 

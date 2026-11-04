@@ -3,6 +3,7 @@ use std::ops::Range;
 use std::sync::atomic::{AtomicI8, Ordering};
 use std::sync::Arc;
 
+pub mod artillery;
 pub mod engine;
 pub mod fx;
 pub mod groove;
@@ -29,10 +30,6 @@ pub const VOICE_NAMES: [&str; NUM_VOICES] = [
     "Ride",
     "Tambourine",
 ];
-
-/// Hit velocities until the Artillery macro takes over in Phase 3.
-const ACCENT_VELOCITY: f32 = 1.0;
-const NORMAL_VELOCITY: f32 = 0.7;
 
 pub struct SackTheDrummer {
     params: Arc<SackParams>,
@@ -182,11 +179,8 @@ impl SackTheDrummer {
 
         let bank = &self.params.patterns;
         let pattern = bank.active_pattern();
-        let velocity = if bank.is_accent(pattern, step) {
-            ACCENT_VELOCITY
-        } else {
-            NORMAL_VELOCITY
-        };
+        let velocity =
+            artillery::hit_velocity(bank.is_accent(pattern, step), self.params.artillery.value());
         let swing = self.params.swing.value();
         let randomness = self.params.randomness.value();
         self.groove.next_step();

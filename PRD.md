@@ -61,7 +61,7 @@ The plugin synthesizes 8 distinct physical drum channels. Each channel exposes t
 - **Groove:** two independent controls.
   - `Swing`: fixed delay of the off 16ths (straight at 0%, triplet feel at ~67%).
   - `Randomness`: humanization of timing (ahead of and behind the beat), velocity and per-hit timbre.
-- **Artillery:** Macro control mapping velocity, accent dynamics, and soft saturation to transition from a muted beat to an aggressive, heavy-hitting live punk drummer.
+- **Artillery:** Macro control mapping velocity & accent dynamics to transition from a muted beat to an aggressive, heavy-hitting live punk drummer.
 
 ## 5. Sequencer & Pattern Control
 - **Grid:** 16-step sequencer matrix for the 8 tracks.

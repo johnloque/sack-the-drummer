@@ -5,17 +5,20 @@
 //! files of the Master mix (left channel; all voices at their default -6 dB Level,
 //! then 6 dB of headroom) to `target/renders/patterns/`, then the rock beat through
 //! a few global FX settings and sweeps to `target/renders/fx/`, and a few beats
-//! swung and humanized by the plugin's Groove to `target/renders/groove/`.
+//! swung and humanized by the plugin's Groove to `target/renders/groove/`, and
+//! the rock beat across the Artillery macro to `target/renders/artillery/`.
 //!
-//! Each row is one voice over a 16-step bar: `X` an accent (velocity 1.0), `x` a
-//! normal hit (0.7), `.` a rest; spaces only group the beats. A row can also set
-//! some of its voice's 3 knobs on each of its hits, so one hi-hat can play closed
-//! and open (the next closed hit chokes the open one, as on a real hat).
+//! Each row is one voice over a 16-step bar: `X` an accent (velocity 1.0 at the
+//! default Artillery), `x` a normal hit (0.7), `.` a rest; spaces only group the
+//! beats. A row can also set some of its voice's 3 knobs on each of its hits, so
+//! one hi-hat can play closed and open (the next closed hit chokes the open one,
+//! as on a real hat).
 
 #[allow(dead_code)] // Only the WAV helpers are used here.
 mod common;
 
 use nih_plug::prelude::FloatParam;
+use sack_the_drummer::artillery;
 use sack_the_drummer::params::SackParams;
 use sack_the_drummer::engine::Engine;
 use sack_the_drummer::groove::{latency_samples, Groove as Humanizer};
@@ -25,8 +28,8 @@ use sack_the_drummer::voices::{
 use sack_the_drummer::NUM_VOICES;
 
 const SR: f32 = common::SAMPLE_RATE as f32;
-const ACCENT_VELOCITY: f32 = 1.0;
-const NORMAL_VELOCITY: f32 = 0.7;
+/// The plugin's default Artillery: accents at 1.0, normal hits at 0.7.
+const DEFAULT_ARTILLERY: f32 = 0.5;
 const TAIL_S: f32 = 2.0;
 /// The Master sum of 8 voices goes past 0 dBFS (the plugin's float output does not
 /// care, a 16-bit file does): fixed headroom, so the balance stays the plugin's.
@@ -337,6 +340,9 @@ const GROOVE_TAKES: &[GrooveTake] = &[
     take("06_punk_sloppy", 3, 0.0, 1.0),
 ];
 
+/// The rock beat from a soft, muted player to a heavy-hitting one.
+const ARTILLERY_TAKES: [f32; 5] = [0.0, 0.25, 0.5, 0.75, 1.0];
+
 /// The voice's Level and its 3 knobs, in the parameter order.
 fn controls(p: &SackParams, voice: usize) -> [&FloatParam; 4] {
     match voice {
@@ -387,14 +393,14 @@ fn controls(p: &SackParams, voice: usize) -> [&FloatParam; 4] {
     }
 }
 
-/// Velocity of each step: `None` for a rest.
-fn parse(steps: &str) -> [Option<f32>; 16] {
+/// Whether each step is an accent: `None` for a rest.
+fn parse(steps: &str) -> [Option<bool>; 16] {
     let mut out = [None; 16];
     let mut chars = steps.chars().filter(|c| !c.is_whitespace());
     for slot in out.iter_mut() {
         *slot = match chars.next() {
-            Some('X') => Some(ACCENT_VELOCITY),
-            Some('x') => Some(NORMAL_VELOCITY),
+            Some('X') => Some(true),
+            Some('x') => Some(false),
             Some('.') => None,
             other => panic!("bad step {other:?} in {steps:?}"),
         };
@@ -403,9 +409,11 @@ fn parse(steps: &str) -> [Option<f32>; 16] {
     out
 }
 
-/// Plays the groove straight on the grid, or through the plugin's Groove with `feel`.
-fn render(groove: &Groove, automate: Automation, feel: Option<Feel>) -> Vec<f32> {
+/// Plays the groove straight on the grid, or through the plugin's Groove with `feel`,
+/// at the given Artillery.
+fn render(groove: &Groove, automate: Automation, feel: Option<Feel>, artillery: f32) -> Vec<f32> {
     let params = SackParams::default();
+    params.artillery.smoothed.reset(artillery);
     // Outside a host nothing initializes the smoothers: start them on the defaults.
     for voice in 0..NUM_VOICES {
         for param in controls(&params, voice) {
@@ -437,7 +445,8 @@ fn render(groove: &Groove, automate: Automation, feel: Option<Feel>) -> Vec<f32>
         for step in 0..16 {
             humanizer.next_step();
             for (row, hits) in &rows {
-                if let Some(velocity) = hits[step] {
+                if let Some(accent) = hits[step] {
+                    let velocity = artillery::hit_velocity(accent, artillery);
                     let knobs = controls(&params, row.voice);
                     for &(knob, value) in row.knobs {
                         knobs[knob + 1].smoothed.reset(value);
@@ -475,7 +484,7 @@ fn render(groove: &Groove, automate: Automation, feel: Option<Feel>) -> Vec<f32>
 fn main() -> std::io::Result<()> {
     let dir = common::out_dir("patterns")?;
     for groove in GROOVES {
-        let samples = render(groove, |_, _| {}, None);
+        let samples = render(groove, |_, _| {}, None, DEFAULT_ARTILLERY);
         let peak = common::write_wav(&dir.join(format!("{}.wav", groove.name)), &samples)?;
         println!(
             "{:<26} {:>3} BPM  {} bars  peak {peak:+.1} dBFS",
@@ -488,7 +497,7 @@ fn main() -> std::io::Result<()> {
 
     let dir = common::out_dir("fx")?;
     for take in FX_TAKES {
-        let samples = render(&GROOVES[0], take.automate, None);
+        let samples = render(&GROOVES[0], take.automate, None, DEFAULT_ARTILLERY);
         let peak = common::write_wav(&dir.join(format!("{}.wav", take.name)), &samples)?;
         println!("{:<26} peak {peak:+.1} dBFS", take.name);
     }
@@ -497,13 +506,23 @@ fn main() -> std::io::Result<()> {
     let dir = common::out_dir("groove")?;
     for take in GROOVE_TAKES {
         let groove = &GROOVES[take.groove];
-        let samples = render(groove, |_, _| {}, Some(take.feel));
+        let samples = render(groove, |_, _| {}, Some(take.feel), DEFAULT_ARTILLERY);
         let peak = common::write_wav(&dir.join(format!("{}.wav", take.name)), &samples)?;
         println!(
             "{:<26} swing {:.2} randomness {:.2}  peak {peak:+.1} dBFS",
             take.name, take.feel.swing, take.feel.randomness
         );
     }
-    println!("\nWrote {} files to {}", GROOVE_TAKES.len(), dir.display());
+    println!("\nWrote {} files to {}\n", GROOVE_TAKES.len(), dir.display());
+
+    let dir = common::out_dir("artillery")?;
+    for artillery in ARTILLERY_TAKES {
+        let samples = render(&GROOVES[0], |_, _| {}, None, artillery);
+        let name = format!("rock_artillery_{:03}", (artillery * 100.0).round() as u32);
+        let peak = common::write_wav(&dir.join(format!("{name}.wav")), &samples)?;
+        let rms = (samples.iter().map(|s| s * s).sum::<f32>() / samples.len() as f32).sqrt();
+        println!("{name:<26} peak {peak:+.1} dBFS  rms {:+.1} dBFS", 20.0 * rms.log10());
+    }
+    println!("\nWrote {} files to {}", ARTILLERY_TAKES.len(), dir.display());
     Ok(())
 }
