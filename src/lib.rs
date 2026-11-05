@@ -184,6 +184,9 @@ impl SackTheDrummer {
         let swing = self.params.swing.value();
         let randomness = self.params.randomness.value();
         self.groove.next_step();
+        // Only the snare rolls: one pair of hands is enough.
+        let rolling = (0..NUM_VOICES).any(|voice| bank.step(pattern, voice, step) == Step::Roll);
+        let hand = self.groove.roll_hand(rolling);
         for voice in 0..NUM_VOICES {
             let kind = bank.step(pattern, voice, step);
             if kind == Step::Off {
@@ -192,13 +195,26 @@ impl SackTheDrummer {
             // A choke is humanized like a hit: the hand lands late or early too.
             let delay =
                 self.groove.delay(step, swing, randomness, samples_per_16th, self.sample_rate);
-            let velocity = self.groove.velocity(velocity, randomness);
-            if kind == Step::Choke {
-                let grab = self.params.grab(voice);
-                self.engine.schedule_choke(voice, velocity, grab, delay);
-            } else {
-                let variation = self.groove.variation(randomness);
-                self.engine.schedule(voice, velocity, variation, delay);
+            match (kind, hand) {
+                // A roll humanizes its own velocities.
+                (Step::Roll, Some(hand)) => {
+                    let sixteenth = groove::swung_16th(step, swing, samples_per_16th);
+                    let strokes =
+                        self.groove.double_stroke(hand, velocity, delay, randomness, sixteenth);
+                    for stroke in strokes {
+                        self.engine.schedule(voice, stroke.velocity, stroke.variation, stroke.delay);
+                    }
+                }
+                (Step::Choke, _) => {
+                    let velocity = self.groove.velocity(velocity, randomness);
+                    let grab = self.params.grab(voice);
+                    self.engine.schedule_choke(voice, velocity, grab, delay);
+                }
+                _ => {
+                    let velocity = self.groove.velocity(velocity, randomness);
+                    let variation = self.groove.variation(randomness);
+                    self.engine.schedule(voice, velocity, variation, delay);
+                }
             }
         }
     }

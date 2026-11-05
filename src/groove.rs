@@ -17,6 +17,19 @@
 //! - Timbre: per-hit pitch, decay and tone deviations at unit variance times
 //!   Randomness, which each voice maps to its own depths. Drawn from their own
 //!   generator, so they leave the timing and velocity sequences unchanged.
+//! - Roll bounce: the second stroke of a double falls halfway through its
+//!   (swung) 16th, so the 32nds swing along, at `BOUNCE_VELOCITY` times the main
+//!   stroke. It follows its main stroke's timing (same hand); Randomness makes
+//!   the doubles uneven: a jittered, slightly rushed gap and a varied velocity.
+//! - Roll sticking: the right hand leads and consecutive roll steps alternate
+//!   hands (R R L L: "papa-mama"). With Randomness, the weak (left) hand plays
+//!   softer, `v * (1 - Randomness * WEAK_HAND_VELOCITY)`, and lands off-centre,
+//!   `tone + Randomness * WEAK_HAND_TONE` on both strokes of its double.
+//! - Roll dynamics: a roll's velocities vary more than single hits', and even at
+//!   Randomness 0 (the one exception to "0 = machine": a perfectly even roll
+//!   sounds like a buzzer). Both strokes are humanized as above with
+//!   `max(Randomness, ROLL_MIN_RANDOMNESS) * ROLL_VELOCITY_SPREAD` instead of
+//!   Randomness; their timing and timbre follow Randomness alone.
 //!
 //! Deterministic (seeded) and allocation-free.
 
@@ -34,6 +47,27 @@ const DRIFT_SHARE: f32 = 0.6;
 /// Relative velocity standard deviation at full Randomness.
 const VELOCITY_SD: f32 = 0.15;
 const MIN_VELOCITY: f32 = 0.05;
+/// A roll's bounce at 3/4 of its main stroke's velocity (-2.5 dB): the stick
+/// loses energy on the rebound.
+const BOUNCE_VELOCITY: f32 = 0.75;
+/// At full Randomness, the gap from main stroke to bounce, relative to half a
+/// (swung) 16th: rushed by `BOUNCE_RUSH` on average, with a standard deviation
+/// of `BOUNCE_TIMING_SD`, within +/- `BOUNCE_TIMING_MAX`.
+const BOUNCE_RUSH: f32 = 0.05;
+const BOUNCE_TIMING_SD: f32 = 0.08;
+const BOUNCE_TIMING_MAX: f32 = 0.25;
+/// Relative standard deviation of the bounce velocity at full Randomness, on top
+/// of its main stroke's.
+const BOUNCE_VELOCITY_SD: f32 = 0.10;
+/// Randomness of a roll's velocities: never below `ROLL_MIN_RANDOMNESS` (9% /
+/// 6% deviation of the main stroke / bounce at Randomness 0), and
+/// `ROLL_VELOCITY_SPREAD` times a hit's above it (30% / 20% at full Randomness).
+const ROLL_MIN_RANDOMNESS: f32 = 0.3;
+const ROLL_VELOCITY_SPREAD: f32 = 2.0;
+/// At full Randomness, the left hand's velocity drop and its `Variation::tone`
+/// offset (towards the edge), in units of the per-hit deviation.
+const WEAK_HAND_VELOCITY: f32 = 0.08;
+const WEAK_HAND_TONE: f32 = 0.8;
 /// Uniform noise in [-1, 1) has a variance of 1/3: this brings it to 1.
 const UNIT_SD: f32 = 1.732_050_8;
 
@@ -41,10 +75,35 @@ pub fn latency_samples(sample_rate: f32) -> u32 {
     (LATENCY_S * sample_rate).round() as u32
 }
 
+/// Length of the 16th `step` (0..16) once swung, in samples: odd 16ths start
+/// late and end on time.
+pub fn swung_16th(step: usize, swing: f32, samples_per_16th: f32) -> f32 {
+    let swing = swing * SWING_MAX;
+    (if step % 2 == 1 { 1.0 - swing } else { 1.0 + swing }) * samples_per_16th
+}
+
+/// The stick playing a roll stroke (a right-handed drummer).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Hand {
+    Right,
+    Left,
+}
+
+/// One stroke to schedule.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Stroke {
+    pub velocity: f32,
+    pub variation: Variation,
+    /// Samples from the step boundary.
+    pub delay: u32,
+}
+
 #[derive(Debug, Clone)]
 pub struct Groove {
     /// Shared drift, unit variance.
     drift: f32,
+    /// Hand of the previous 16th's roll, `None` if it did not roll.
+    last_hand: Option<Hand>,
     rng: Noise,
     timbre_rng: Noise,
 }
@@ -53,6 +112,7 @@ impl Default for Groove {
     fn default() -> Self {
         Self {
             drift: 0.0,
+            last_hand: None,
             rng: Noise::new(0x6772_6f76),
             timbre_rng: Noise::new(0x7469_6d62),
         }
@@ -94,13 +154,91 @@ impl Groove {
         (latency + swing + offset).round().max(0.0) as u32
     }
 
+    /// Hand of this 16th's roll, `None` if it does not roll: the right hand
+    /// leads, consecutive roll steps alternate. Call once per 16th (only the
+    /// snare rolls).
+    pub fn roll_hand(&mut self, rolling: bool) -> Option<Hand> {
+        let hand = rolling.then_some(match self.last_hand {
+            Some(Hand::Right) => Hand::Left,
+            _ => Hand::Right,
+        });
+        self.last_hand = hand;
+        hand
+    }
+
+    /// The main stroke and the bounce of a roll step played by `hand`, from the
+    /// step's velocity (before humanization), humanized `delay` and its
+    /// `swung_16th()` length.
+    pub fn double_stroke(
+        &mut self,
+        hand: Hand,
+        velocity: f32,
+        delay: u32,
+        randomness: f32,
+        sixteenth: f32,
+    ) -> [Stroke; 2] {
+        let (velocity, tone) = match hand {
+            Hand::Right => (velocity, 0.0),
+            Hand::Left => (
+                velocity * (1.0 - randomness * WEAK_HAND_VELOCITY),
+                randomness * WEAK_HAND_TONE,
+            ),
+        };
+        let dynamics = randomness.max(ROLL_MIN_RANDOMNESS) * ROLL_VELOCITY_SPREAD;
+        let velocity = self.spread(velocity, dynamics * VELOCITY_SD);
+        let main = Stroke {
+            velocity,
+            variation: self.hand_variation(tone, randomness),
+            delay,
+        };
+        let bounce = Stroke {
+            delay: delay + self.bounce_delay(randomness, sixteenth),
+            velocity: self.bounce_velocity(velocity, dynamics),
+            variation: self.hand_variation(tone, randomness),
+        };
+        [main, bounce]
+    }
+
+    /// Timbre deviations of a stroke whose stick lands `tone` off its usual spot.
+    fn hand_variation(&mut self, tone: f32, randomness: f32) -> Variation {
+        let variation = self.variation(randomness);
+        Variation {
+            tone: variation.tone + tone,
+            ..variation
+        }
+    }
+
+    /// Samples from a roll step's main stroke to its bounce, halfway through
+    /// its `sixteenth` (swung).
+    fn bounce_delay(&mut self, randomness: f32, sixteenth: f32) -> u32 {
+        let jitter = if randomness > 0.0 {
+            let n = self.unit();
+            (randomness * (BOUNCE_TIMING_SD * n - BOUNCE_RUSH))
+                .clamp(-BOUNCE_TIMING_MAX, BOUNCE_TIMING_MAX)
+        } else {
+            0.0
+        };
+        (0.5 * sixteenth * (1.0 + jitter)).round().max(1.0) as u32
+    }
+
+    /// Humanized velocity of a roll's bounce, from its main stroke's, at the
+    /// roll's `dynamics` randomness: never louder than its main stroke.
+    fn bounce_velocity(&mut self, velocity: f32, dynamics: f32) -> f32 {
+        self.spread(velocity * BOUNCE_VELOCITY, dynamics * BOUNCE_VELOCITY_SD).min(velocity)
+    }
+
     /// Humanized velocity of a hit.
     pub fn velocity(&mut self, velocity: f32, randomness: f32) -> f32 {
-        if randomness <= 0.0 {
+        self.spread(velocity, randomness * VELOCITY_SD)
+    }
+
+    /// `velocity` with a relative standard deviation `sd`.
+    fn spread(&mut self, velocity: f32, sd: f32) -> f32 {
+        if sd <= 0.0 {
             return velocity;
         }
         let n = self.unit();
-        (velocity * (1.0 + randomness * VELOCITY_SD * n)).clamp(MIN_VELOCITY, 1.0)
+        (velocity * (1.0 + sd * n)).clamp(MIN_VELOCITY, 1.0)
     }
 
     /// Timbre deviations of a hit.
@@ -168,6 +306,94 @@ mod tests {
         // Triplet feel: the off 16th at 2/3 of the 8th.
         let triplet = groove.delay(3, 2.0 / 3.0, 0.0, T16, SR) - latency;
         assert!((triplet as f32 - T16 / 3.0).abs() <= 1.0);
+    }
+
+    #[test]
+    fn machine_bounce_lands_on_the_32nd() {
+        let mut groove = Groove::default();
+        assert_eq!(groove.bounce_delay(0.0, swung_16th(0, 0.0, T16)), (T16 / 2.0) as u32);
+        assert_eq!(groove.bounce_velocity(0.8, 0.0), 0.8 * BOUNCE_VELOCITY);
+        // Full swing: the even 16th lasts 1.5 T16, the odd one 0.5 T16.
+        assert_eq!(groove.bounce_delay(0.0, swung_16th(4, 1.0, T16)), (0.75 * T16) as u32);
+        assert_eq!(groove.bounce_delay(0.0, swung_16th(5, 1.0, T16)), (0.25 * T16) as u32);
+    }
+
+    #[test]
+    fn humanized_doubles_are_uneven_and_rushed() {
+        let mut groove = Groove::default();
+        let gaps: Vec<f32> = (0..20_000)
+            .map(|_| groove.bounce_delay(1.0, T16) as f32 / (0.5 * T16) - 1.0)
+            .collect();
+        let (mean, sd) = mean_sd(&gaps);
+        println!("gap {:+.3}, sd {:.3}", mean, sd);
+        assert!((mean + BOUNCE_RUSH).abs() < 0.005);
+        assert!((sd - BOUNCE_TIMING_SD).abs() < 0.1 * BOUNCE_TIMING_SD);
+        let v: Vec<f32> = (0..20_000).map(|_| groove.bounce_velocity(0.8, 1.0)).collect();
+        let (mean, _) = mean_sd(&v);
+        assert!((mean - 0.8 * BOUNCE_VELOCITY).abs() < 0.01);
+    }
+
+    #[test]
+    fn rolls_alternate_hands_in_doubles() {
+        let mut groove = Groove::default();
+        let rolling = [true, true, true, false, true, true];
+        let hands: Vec<_> = rolling.iter().map(|&r| groove.roll_hand(r)).collect();
+        let (r, l) = (Some(Hand::Right), Some(Hand::Left));
+        assert_eq!(hands, [r, l, r, None, r, l]);
+    }
+
+    #[test]
+    fn machine_hands_sound_the_same() {
+        let mut groove = Groove::default();
+        for hand in [Hand::Right, Hand::Left] {
+            let [main, bounce] = groove.double_stroke(hand, 0.5, 100, 0.0, T16);
+            assert_eq!((main.delay, main.variation), (100, Variation::NONE));
+            let bounce_delay = 100 + (T16 / 2.0) as u32;
+            assert_eq!((bounce.delay, bounce.variation), (bounce_delay, Variation::NONE));
+        }
+    }
+
+    #[test]
+    fn rolls_vary_their_velocity_even_at_randomness_0() {
+        let relative = |randomness| {
+            let mut groove = Groove::default();
+            let v: Vec<f32> = (0..20_000)
+                .map(|_| groove.double_stroke(Hand::Right, 0.5, 0, randomness, T16)[0].velocity / 0.5)
+                .collect();
+            mean_sd(&v)
+        };
+        let (mean, sd) = relative(0.0);
+        println!("Randomness 0: mean {mean:.3}, sd {sd:.3}");
+        assert!((mean - 1.0).abs() < 0.01);
+        assert!((sd - ROLL_MIN_RANDOMNESS * ROLL_VELOCITY_SPREAD * VELOCITY_SD).abs() < 0.01);
+        let (_, sd) = relative(1.0);
+        assert!((sd - ROLL_VELOCITY_SPREAD * VELOCITY_SD).abs() < 0.02, "sd {sd}");
+    }
+
+    #[test]
+    fn a_bounce_is_never_louder_than_its_main_stroke() {
+        let mut groove = Groove::default();
+        for _ in 0..20_000 {
+            let [main, bounce] = groove.double_stroke(Hand::Right, 0.5, 0, 1.0, T16);
+            assert!(bounce.velocity <= main.velocity);
+        }
+    }
+
+    #[test]
+    fn the_weak_hand_is_softer_and_off_centre() {
+        let mut groove = Groove::default();
+        let mut mean = |hand| {
+            let strokes: Vec<_> =
+                (0..10_000).map(|_| groove.double_stroke(hand, 0.5, 0, 1.0, T16)).collect();
+            let velocity = mean_sd(&strokes.iter().map(|s| s[0].velocity).collect::<Vec<_>>()).0;
+            let tone = mean_sd(&strokes.iter().map(|s| s[1].variation.tone).collect::<Vec<_>>()).0;
+            (velocity, tone)
+        };
+        let (right_velocity, right_tone) = mean(Hand::Right);
+        let (left_velocity, left_tone) = mean(Hand::Left);
+        assert!((right_velocity - 0.5).abs() < 0.005 && right_tone.abs() < 0.05);
+        assert!((left_velocity - 0.5 * (1.0 - WEAK_HAND_VELOCITY)).abs() < 0.005);
+        assert!((left_tone - WEAK_HAND_TONE).abs() < 0.05);
     }
 
     #[test]

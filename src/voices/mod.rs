@@ -43,6 +43,11 @@ pub fn can_choke(voice: usize) -> bool {
     matches!(voice, HIHAT | CRASH | RIDE)
 }
 
+/// Voices with a roll step: a double stroke, the main stroke and its bounce.
+pub fn can_roll(voice: usize) -> bool {
+    voice == SNARE
+}
+
 /// Grab knob position at which a choke takes its reference time.
 pub const GRAB_DEFAULT: f32 = 0.5;
 

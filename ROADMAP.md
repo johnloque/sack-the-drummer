@@ -22,15 +22,20 @@
     - [x] Groove: Swing + Humanize on 3 axes (micro-timing, velocity, per-hit timbre variation as the synthesis "round robin": seeded jitter on pitch/decay/filter at each trigger).
     - [x] Kit stereo image / Overheads on the Master bus: fixed kit geometry -> per-voice pan + inter-mic delays, one global amount knob. Mic bleed (Master only, individual outs stay clean) may share the same geometric model.
     - [x] Snare sympathetic buzz: snare wires excited by Kick and Toms hits.
-    - [ ] Choke steps: 3-state steps (off / hit / choke) on the Hi-Hat, Crash and Ride tracks.
+    - [x] Choke steps: 3-state steps (off / hit / choke) on the Hi-Hat, Crash and Ride tracks.
       - [x] Lock-free 3-state step storage, saved with the project (older projects still load).
       - [x] Crash hand grab.
       - [x] Ride hand grab.
       - [x] Hi-Hat closing (both cymbals snapping shut, choked into a hiss).
       - [x] `Grab` knob on the 3 voices: speed of the choke (x4 slower to x4 faster).
-      - [ ] Hi-Hat: schedule a slow pedal close from the previous step (lookahead), so
+      - [x] Hi-Hat: schedule a slow pedal close from the previous step (lookahead), so
         the chick stays on the grid when the closing outlasts the 24 ms latency.
-      - [ ] (Optional) Choke from MIDI notes.
+    - [x] Snare roll steps: 3-state steps (off / hit / roll) on the Snare track, a double-stroke
+      roll ("papa-mama") in 32nd notes.
+      - [x] Lock-free roll step storage, saved with the project (older projects still load).
+      - [x] Double stroke: the main stroke on the grid, its bounce one swung 32nd later, softer;
+        uneven doubles with Randomness.
+      - [x] Hand alternation (R R L L) across consecutive roll steps, each stick its own sound.
 
 - [ ] **Phase 4: Vizia Retro Interface**
   - [ ] Design main layout inspired by TR-707 / Sequential Tempest (Dark industrial, orange/red LEDs).

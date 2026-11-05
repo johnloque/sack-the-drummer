@@ -12,7 +12,8 @@
 //! snare's sympathetic buzz to `target/renders/snare_buzz/`.
 //!
 //! Each row is one voice over a 16-step bar: `X` an accent (velocity 1.0 at the
-//! default Artillery), `x` a normal hit (0.7), `.` a rest; spaces only group the
+//! default Artillery), `x` a normal hit (0.7), `R` / `r` an accented / normal roll
+//! step (a double stroke in 32nds, snare only), `.` a rest; spaces only group the
 //! beats. A row can also set some of its voice's 3 knobs on each of its hits, so
 //! one hi-hat can play closed and open (the next closed hit chokes the open one,
 //! as on a real hat).
@@ -24,7 +25,7 @@ use nih_plug::prelude::FloatParam;
 use sack_the_drummer::artillery;
 use sack_the_drummer::params::SackParams;
 use sack_the_drummer::engine::Engine;
-use sack_the_drummer::groove::{latency_samples, Groove as Humanizer};
+use sack_the_drummer::groove::{latency_samples, swung_16th, Groove as Humanizer};
 use sack_the_drummer::voices::{
     CRASH, HIGH_TOM, HIHAT, KICK, LOW_TOM, RIDE, SNARE, TAMBOURINE,
 };
@@ -156,6 +157,25 @@ const INDUSTRIAL_CRASH_BAR: Bar = &[
     row_with(KICK, "X..x .... ..X. ....", &[(1, 0.6), (2, 0.5)]),
 ];
 
+// ---- 06: snare rolls, double strokes ("papa-mama") in 32nds -----------------------
+
+const ROLL_SOLO_BAR: Bar = &[row(SNARE, "rrrr rrrr rrrr rrrX")];
+const ROLL_FILL_BAR: Bar = &[
+    row(HIHAT, "x.x. x.x. .... ...."),
+    row(SNARE, ".... X... rrrr rrrr"),
+    row(KICK, "X... .... X... ...."),
+];
+const ROLL_ACCENT_BAR: Bar = &[
+    row(SNARE, "Rrrr Rrrr Rrrr Rrrr"),
+    row(KICK, "X... X... X... X..."),
+];
+/// Short rolls broken by rests and hits: each one starts on the right hand again.
+const ROLL_BROKEN_BAR: Bar = &[
+    row(HIHAT, "x.x. x.x. x.x. ...."),
+    row(SNARE, "..rr .rrX ..rr rrrr"),
+    row(KICK, "X... ..x. X... ...."),
+];
+
 const GROOVES: &[Groove] = &[
     Groove {
         name: "01_rock_beat",
@@ -200,6 +220,18 @@ const GROOVES: &[Groove] = &[
             INDUSTRIAL_BAR,
             INDUSTRIAL_BAR,
             INDUSTRIAL_CRASH_BAR,
+        ],
+    },
+    Groove {
+        name: "06_snare_rolls",
+        bpm: 100.0,
+        bars: &[
+            ROLL_SOLO_BAR,
+            ROCK_CRASH_BAR,
+            ROLL_FILL_BAR,
+            ROLL_ACCENT_BAR,
+            ROLL_BROKEN_BAR,
+            ROCK_END_BAR,
         ],
     },
 ];
@@ -341,6 +373,9 @@ const GROOVE_TAKES: &[GrooveTake] = &[
     take("04_disco_light_swing", 1, 0.33, 0.3),
     take("05_ride_shuffle", 2, 0.67, 0.4),
     take("06_punk_sloppy", 3, 0.0, 1.0),
+    take("07_rolls_humanized_half", 5, 0.0, 0.5),
+    take("08_rolls_humanized_full", 5, 0.0, 1.0),
+    take("09_rolls_shuffle", 5, 0.67, 0.4),
 ];
 
 /// The rock beat from a soft, muted player to a heavy-hitting one.
@@ -396,14 +431,25 @@ fn controls(p: &SackParams, voice: usize) -> [&FloatParam; 4] {
     }
 }
 
-/// Whether each step is an accent: `None` for a rest.
-fn parse(steps: &str) -> [Option<bool>; 16] {
+/// One step of a row.
+#[derive(Clone, Copy)]
+struct Hit {
+    accent: bool,
+    /// A double stroke instead of a single hit.
+    roll: bool,
+}
+
+/// Each step's hit: `None` for a rest.
+fn parse(steps: &str) -> [Option<Hit>; 16] {
     let mut out = [None; 16];
     let mut chars = steps.chars().filter(|c| !c.is_whitespace());
+    let hit = |accent, roll| Some(Hit { accent, roll });
     for slot in out.iter_mut() {
         *slot = match chars.next() {
-            Some('X') => Some(true),
-            Some('x') => Some(false),
+            Some('X') => hit(true, false),
+            Some('x') => hit(false, false),
+            Some('R') => hit(true, true),
+            Some('r') => hit(false, true),
             Some('.') => None,
             other => panic!("bad step {other:?} in {steps:?}"),
         };
@@ -455,23 +501,45 @@ fn render(
         let rows: Vec<_> = bar.iter().map(|r| (r, parse(r.steps))).collect();
         for step in 0..16 {
             humanizer.next_step();
+            let rolling = rows.iter().any(|(_, hits)| hits[step].is_some_and(|hit| hit.roll));
+            let hand = humanizer.roll_hand(rolling);
             for (row, hits) in &rows {
-                if let Some(accent) = hits[step] {
-                    let velocity = artillery::hit_velocity(accent, artillery);
+                if let Some(hit) = hits[step] {
+                    let velocity = artillery::hit_velocity(hit.accent, artillery);
                     let knobs = controls(&params, row.voice);
                     for &(knob, value) in row.knobs {
                         knobs[knob + 1].smoothed.reset(value);
                     }
-                    match feel {
-                        Some(Feel { swing, randomness }) => {
-                            let samples_per_16th = (step_s * SR as f64) as f32;
-                            let delay =
-                                humanizer.delay(step, swing, randomness, samples_per_16th, SR);
+                    let Feel { swing, randomness } = feel.unwrap_or(Feel {
+                        swing: 0.0,
+                        randomness: 0.0,
+                    });
+                    let samples_per_16th = (step_s * SR as f64) as f32;
+                    // Straight takes play on the grid: no latency to take back.
+                    let delay = match feel {
+                        Some(_) => humanizer.delay(step, swing, randomness, samples_per_16th, SR),
+                        None => 0,
+                    };
+                    match hand.filter(|_| hit.roll) {
+                        // A roll humanizes its own velocities, even straight.
+                        Some(hand) => {
+                            let sixteenth = swung_16th(step, swing, samples_per_16th);
+                            let strokes =
+                                humanizer.double_stroke(hand, velocity, delay, randomness, sixteenth);
+                            for stroke in strokes {
+                                engine.schedule(
+                                    row.voice,
+                                    stroke.velocity,
+                                    stroke.variation,
+                                    stroke.delay,
+                                );
+                            }
+                        }
+                        None => {
                             let velocity = humanizer.velocity(velocity, randomness);
                             let variation = humanizer.variation(randomness);
                             engine.schedule(row.voice, velocity, variation, delay);
                         }
-                        None => engine.trigger(row.voice, velocity),
                     }
                 }
             }
