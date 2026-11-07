@@ -82,7 +82,19 @@ Zoning:
 
 - **Step click** cycles off -> hit -> choke / roll (if the voice has one) -> off.
 - **Accent row**: one toggle per step, shared by all voices (TR-707 style).
-- **Beat grouping**: 4 groups of 4 steps, alternate shading and a ruler (1 . . . 2 . . .).
+- **Beat grouping**: 4 groups of 4 steps, a wider gap before each beat and a ruler
+  (1 . . . 2 . . .).
+- **Subdivision colours**: empty cells (steps and accents) are coloured by their place in
+  the beat, drum-machine style, so the eye finds the grid's pulse without counting:
+
+  | Steps | Subdivision | Empty cell |
+  |---|---|---|
+  | 1, 5, 9, 13 | quarter note (on the beat) | brightest (`#4a3f37`) |
+  | 3, 7, 11, 15 | 8th note (the "and") | medium (`#342d28`) |
+  | 2, 4, 6, 8, 10, 12, 14, 16 | 16th notes | darkest (`#221f1d`) |
+
+  Programmed steps cover this colour (solid orange hit / roll, red choke frame), so the
+  three tints stay dark and never compete with them.
 - **Playhead**: highlights the current step column, hidden when the transport stops.
 - Step states are told apart **by shape, not only colour** (orange and red are close
   for colour-blind users): hit = solid block, choke = cross, roll = double bar, accent =

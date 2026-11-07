@@ -9,10 +9,11 @@ use nih_plug::prelude::*;
 use nih_plug_vizia::vizia::prelude::*;
 use nih_plug_vizia::widgets::*;
 use nih_plug_vizia::{assets, create_vizia_editor, ViziaState, ViziaTheming};
+use std::sync::atomic::{AtomicI8, Ordering};
 use std::sync::Arc;
 
 use crate::params::SackParams;
-use crate::sequencer::PATTERN_NAMES;
+use crate::sequencer::{Step, NUM_STEPS, PATTERN_NAMES};
 use crate::NUM_VOICES;
 
 /// Window size in logical pixels, before the user scale factor (75 % to 150 %).
@@ -22,9 +23,53 @@ pub const WINDOW_HEIGHT: u32 = 680;
 #[derive(Lens)]
 struct Data {
     params: Arc<SackParams>,
+    /// Pattern step playing, -1 when stopped. Written by the audio thread.
+    playhead: Arc<AtomicI8>,
 }
 
-impl Model for Data {}
+// The sequencer widgets bind lenses that read the atomics directly. The baseview backend
+// re-evaluates every binding on every frame (~60 Hz) and restyles a view only when its value
+// changed, so the grid follows the playhead and MIDI pattern switches with no polling of our own.
+// (Vizia timers never fire in this backend.)
+
+/// The state of a step of the active pattern.
+fn step_state(voice: usize, step: usize) -> impl Lens<Target = Step> {
+    Data::params.map(move |p| p.patterns.step(p.patterns.active_pattern(), voice, step))
+}
+
+fn is_accent(step: usize) -> impl Lens<Target = bool> {
+    Data::params.map(move |p| p.patterns.is_accent(p.patterns.active_pattern(), step))
+}
+
+fn is_active_pattern(pattern: usize) -> impl Lens<Target = bool> {
+    Data::params.map(move |p| p.patterns.active_pattern() == pattern)
+}
+
+fn playhead() -> impl Lens<Target = i8> {
+    Data::playhead.map(|p| p.load(Ordering::Relaxed))
+}
+
+enum GridEvent {
+    /// A click on a step: off -> hit -> choke / roll -> off.
+    CycleStep { voice: usize, step: usize },
+    ToggleAccent(usize),
+    SelectPattern(usize),
+}
+
+impl Model for Data {
+    fn event(&mut self, _cx: &mut EventContext, event: &mut Event) {
+        event.map(|grid_event, _| {
+            // Edits go to the active pattern, the one on screen.
+            let bank = &self.params.patterns;
+            let pattern = bank.active_pattern();
+            match *grid_event {
+                GridEvent::CycleStep { voice, step } => bank.cycle_step(pattern, voice, step),
+                GridEvent::ToggleAccent(step) => bank.toggle_accent(pattern, step),
+                GridEvent::SelectPattern(pattern) => bank.set_active_pattern(pattern),
+            }
+        });
+    }
+}
 
 /// Selects one parameter in the shared params. Plain function pointers are `Copy + 'static`,
 /// as the param widgets require, and let one row builder serve the 8 different voice structs.
@@ -169,6 +214,7 @@ pub(crate) fn default_state() -> Arc<ViziaState> {
 
 pub(crate) fn create(
     params: Arc<SackParams>,
+    playhead: Arc<AtomicI8>,
     editor_state: Arc<ViziaState>,
 ) -> Option<Box<dyn Editor>> {
     create_vizia_editor(editor_state, ViziaTheming::Custom, move |cx, _| {
@@ -180,14 +226,15 @@ pub(crate) fn create(
 
         Data {
             params: params.clone(),
+            playhead: playhead.clone(),
         }
         .build(cx);
 
         VStack::new(cx, |cx| {
             header(cx);
             accent_row(cx);
-            for row in voice_rows() {
-                voice_row(cx, row);
+            for (voice, row) in voice_rows().into_iter().enumerate() {
+                voice_row(cx, voice, row);
             }
             global_rack(cx);
         })
@@ -198,15 +245,24 @@ pub(crate) fn create(
 fn header(cx: &mut Context) {
     HStack::new(cx, |cx| {
         Label::new(cx, "SACK THE DRUMMER").id("title");
-        // Pattern selector and transport readout: placeholders until G2.
         HStack::new(cx, |cx| {
             Label::new(cx, "PATTERN").class("caption");
-            for name in PATTERN_NAMES {
-                Label::new(cx, name).class("placeholder").class("pattern-button");
+            for (pattern, name) in PATTERN_NAMES.into_iter().enumerate() {
+                Label::new(cx, name)
+                    .class("pattern-button")
+                    .toggle_class("active", is_active_pattern(pattern))
+                    .on_press_down(move |cx| cx.emit(GridEvent::SelectPattern(pattern)));
             }
         })
         .id("pattern-selector");
-        Label::new(cx, "PLAY --/16").class("placeholder").id("transport");
+        Label::new(
+            cx,
+            playhead().map(|&step| match step {
+                step if step >= 0 => format!("PLAY {:02}/{NUM_STEPS}", step + 1),
+                _ => String::from("STOP"),
+            }),
+        )
+        .id("transport");
     })
     .id("header");
 }
@@ -214,15 +270,70 @@ fn header(cx: &mut Context) {
 fn accent_row(cx: &mut Context) {
     HStack::new(cx, |cx| {
         Label::new(cx, "ACCENT").class("voice-name");
-        // Beat ruler + accent toggles: placeholder until G2.
-        Label::new(cx, "ACCENTS (G2)")
-            .class("placeholder")
-            .class("grid");
+        VStack::new(cx, |cx| {
+            // Beat ruler: the beat number on its first 16th, dots on the others.
+            HStack::new(cx, |cx| {
+                for step in 0..NUM_STEPS {
+                    let mark = match step % 4 {
+                        0 => (step / 4 + 1).to_string(),
+                        _ => String::from("·"),
+                    };
+                    step_cell(Label::new(cx, &mark), step).class("ruler-mark");
+                }
+            })
+            .class("ruler");
+            HStack::new(cx, |cx| {
+                for step in 0..NUM_STEPS {
+                    step_cell(Element::new(cx), step)
+                        .class("accent")
+                        .toggle_class("on", is_accent(step))
+                        .on_press_down(move |cx| cx.emit(GridEvent::ToggleAccent(step)));
+                }
+            })
+            .class("accent-steps");
+        })
+        .class("grid");
     })
     .class("accent-row");
 }
 
-fn voice_row(cx: &mut Context, row: VoiceRow) {
+/// The step grid of one voice: hit = solid block, choke = hollow with a cross, roll = solid with
+/// a double bar (shapes, not only colours).
+fn step_grid(cx: &mut Context, voice: usize) {
+    HStack::new(cx, |cx| {
+        for step in 0..NUM_STEPS {
+            let state = step_state(voice, step);
+            let glyph = state.map(|step| match step {
+                Step::Choke => String::from("X"),
+                Step::Roll => String::from("II"),
+                Step::Off | Step::Hit => String::new(),
+            });
+            step_cell(Label::new(cx, glyph), step)
+                .class("step")
+                .toggle_class("hit", state.map(|&s| s == Step::Hit))
+                .toggle_class("choke", state.map(|&s| s == Step::Choke))
+                .toggle_class("roll", state.map(|&s| s == Step::Roll))
+                .on_press_down(move |cx| cx.emit(GridEvent::CycleStep { voice, step }));
+        }
+    })
+    .class("grid");
+}
+
+/// Styling shared by every cell of a step column: its subdivision colour, the gap before each
+/// beat, and the playhead.
+fn step_cell<V: View>(handle: Handle<'_, V>, step: usize) -> Handle<'_, V> {
+    handle
+        .class("cell")
+        .toggle_class("beat-start", step.is_multiple_of(4) && step > 0)
+        .class(match step % 4 {
+            0 => "quarter",
+            2 => "eighth",
+            _ => "sixteenth",
+        })
+        .toggle_class("playing", playhead().map(move |&p| p == step as i8))
+}
+
+fn voice_row(cx: &mut Context, voice: usize, row: VoiceRow) {
     HStack::new(cx, |cx| {
         HStack::new(cx, |cx| {
             Label::new(cx, row.label).class("voice-label");
@@ -232,10 +343,7 @@ fn voice_row(cx: &mut Context, row: VoiceRow) {
         })
         .class("voice-name");
 
-        // Step grid: placeholder until G2.
-        Label::new(cx, "16-STEP GRID (G2)")
-            .class("placeholder")
-            .class("grid");
+        step_grid(cx, voice);
 
         HStack::new(cx, |cx| {
             for knob in row.knobs {

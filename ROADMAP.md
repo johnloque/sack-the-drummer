@@ -42,7 +42,7 @@
     one row per voice, global rack FILTER / GROOVE / DIRT / SPACE / OUT.
   - [x] G0 - Editor scaffold: empty 1120x680 window opening in Ableton (also checks the multi-outs).
   - [x] G1 - Raw layout: all 56 parameters bound with nih-plug's stock widgets, in the final zoning.
-  - [ ] G2 - Custom 16-step grid: 3-state steps (choke / roll), accent row, A-D selector
+  - [x] G2 - Custom 16-step grid: 3-state steps (choke / roll), accent row, A-D selector
     (= active pattern), playhead, subdivision color coding.
   - [ ] G3 - Custom rotary knob on the Kick row (drag, fine, reset, host gestures), then all
     voices (+ bipolar Pitch, Grab on Hi-Hat, Crash, Ride).

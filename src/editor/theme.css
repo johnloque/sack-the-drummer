@@ -30,10 +30,27 @@
 .pattern-button {
   width: 30px;
   height: 30px;
+  child-space: 1s;
+  border-color: #4a4540;
+  border-width: 1px;
+  color: #a39a8e;
+}
+.pattern-button:hover {
+  border-color: #ff6a1a;
+}
+.pattern-button.active {
+  background-color: #ff6a1a;
+  border-color: #ff6a1a;
+  color: #161514;
 }
 #transport {
   width: 110px;
   height: 30px;
+  child-space: 1s;
+  border-color: #3a3633;
+  border-width: 1px;
+  color: #a39a8e;
+  pointer-events: none;
 }
 
 /* ---- Accent and voice rows ----
@@ -83,6 +100,95 @@ param-button.fx-toggle:checked {
   top: 1s;
   bottom: 1s;
 }
+/* ---- Step grid (G2) ----
+ * 16 cells of 30 px, 4 px apart, 10 px before each beat: 558 px. Empty cells are coloured by
+ * subdivision, brightest on the quarter notes, then the 8ths, darkest on the 16ths.
+ */
+
+.grid {
+  col-between: 4px;
+}
+.accent-row .grid {
+  row-between: 2px;
+}
+.ruler,
+.accent-steps {
+  col-between: 4px;
+}
+.cell {
+  width: 30px;
+}
+.cell.beat-start {
+  left: 10px;
+}
+.ruler {
+  height: 14px;
+}
+.ruler-mark {
+  height: 14px;
+  font-size: 10;
+  color: #6a635b;
+  child-left: 1s;
+  child-right: 1s;
+  pointer-events: none;
+}
+.ruler-mark.playing {
+  color: #ff6a1a;
+}
+.accent-steps {
+  height: 20px;
+}
+.accent,
+.step {
+  background-color: #221f1d;
+  border-color: #3a3633;
+  border-width: 1px;
+}
+.step {
+  height: 36px;
+  child-space: 1s;
+  font-size: 14;
+}
+.accent {
+  height: 20px;
+}
+.accent.quarter,
+.step.quarter {
+  background-color: #4a3f37;
+}
+.accent.eighth,
+.step.eighth {
+  background-color: #342d28;
+}
+.accent.sixteenth,
+.step.sixteenth {
+  background-color: #221f1d;
+}
+.accent:hover,
+.step:hover {
+  border-color: #ff6a1a;
+}
+.step.hit,
+.step.roll {
+  background-color: #ff6a1a;
+}
+.step.roll {
+  color: #161514;
+}
+.step.choke {
+  border-color: #e8321e;
+  color: #e8321e;
+}
+.accent.on {
+  background-color: #e8321e;
+}
+/* Playhead: a light frame around the playing column. */
+.step.playing,
+.accent.playing {
+  border-color: #f4e9d8;
+  border-width: 2px;
+}
+
 .placeholder {
   border-color: #3a3633;
   border-width: 1px;
