@@ -4,6 +4,7 @@ use std::sync::atomic::{AtomicI8, Ordering};
 use std::sync::Arc;
 
 pub mod artillery;
+mod editor;
 pub mod engine;
 pub mod fx;
 pub mod groove;
@@ -88,6 +89,10 @@ impl Plugin for SackTheDrummer {
 
     fn params(&self) -> Arc<dyn Params> {
         self.params.clone()
+    }
+
+    fn editor(&mut self, _async_executor: AsyncExecutor<Self>) -> Option<Box<dyn Editor>> {
+        editor::create(self.params.clone(), self.params.editor_state.clone())
     }
 
     fn initialize(

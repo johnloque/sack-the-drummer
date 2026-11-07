@@ -37,12 +37,20 @@
         uneven doubles with Randomness.
       - [x] Hand alternation (R R L L) across consecutive roll steps, each stick its own sound.
 
-- [ ] **Phase 4: Vizia Retro Interface**
-  - [ ] Design main layout inspired by TR-707 / Sequential Tempest (Dark industrial, orange/red LEDs).
-  - [ ] Build custom interactive 16-step grid with subdivision color coding.
-  - [ ] Build custom rotary knob widgets for the 3 sculpting parameters of each voice (+ Grab on Hi-Hat, Crash, Ride).
-  - [ ] Build custom fader widgets for each voice's Level.
-  - [ ] Connect GUI interaction to the lock-free audio thread layer.
+- [ ] **Phase 4: Vizia Retro Interface** (layout and design choices in `GUI_DESIGN.md`)
+  - [x] Design main layout inspired by TR-707 / Sequential Tempest (Dark industrial, orange/red LEDs):
+    one row per voice, global rack FILTER / GROOVE / DIRT / SPACE / OUT.
+  - [ ] G0 - Editor scaffold: empty 1120x680 window opening in Ableton (also checks the multi-outs).
+  - [ ] G1 - Raw layout: all 56 parameters bound with nih-plug's stock widgets, in the final zoning.
+  - [ ] G2 - Custom 16-step grid: 3-state steps (choke / roll), accent row, A-D selector
+    (= active pattern), playhead, subdivision color coding.
+  - [ ] G3 - Custom rotary knob on the Kick row (drag, fine, reset, host gestures), then all
+    voices (+ bipolar Pitch, Grab on Hi-Hat, Crash, Ride).
+  - [ ] G4 - Custom horizontal Level fader (worn rail and cap) and FX on Out toggle, one voice then all.
+  - [ ] G5 - Global rack knobs.
+  - [ ] G6 - Theme: palette, fonts, screen-print labels; legibility check at 75 % scale.
+  - [ ] G7 - Background and rust textures (@1x / @2x), 75 - 150 % scaling.
+  - [ ] G8 - Polish: playhead LED afterglow, hover readouts, final checks in Ableton.
 
 - [ ] **Phase 5: Refinement & Learning Consolidation**
   - [ ] Test automation mapping in Ableton Live.

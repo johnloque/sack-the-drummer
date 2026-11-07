@@ -1,0 +1,146 @@
+# GUI Design - Sack The Drummer
+
+The layout, interaction rules and asset choices of the Vizia interface (Phase 4 of
+`ROADMAP.md`). The parameters themselves are specified in `PRD.md` and `src/params.rs`;
+this document only says how they are shown and played.
+
+## Window
+
+- **Base size:** 1120 x 680 logical pixels.
+- **Scaling:** 75 % to 150 % (840 x 510 to 1680 x 1020) through the `nih_plug_vizia`
+  scale factor. Fixed aspect ratio, no free resizing: a step grid does not reflow.
+- **Minimum hit target:** a step cell is at least 30 px at 100 % (~23 px at 75 %).
+
+## Layout: one row per voice
+
+Each voice is **one horizontal row**: name and FX toggle, its 16 steps, its knobs,
+its Level fader. Programming a pattern and shaping the sound it plays are the same
+gesture, so the eye never translates rows (grid) into columns (mixer strips).
+
+```
+┌──────────────────────────────────────────────────────────────────────────────────────────┐
+│ ░▒ SACK THE DRUMMER ▒░        PATTERN [A][B][C][D]     ● PLAY 07/16          ░░rust░░    │ 56px  HEADER
+├──────────┬───────────────────────────────────────────────┬────────────────┬──────────────┤
+│          │ 1 . . . 2 . . . 3 . . . 4 . . .               │                │              │ 20px  beat ruler
+│ ACCENT   │ ▢ ▢ ▢ ▢ │▢ ▢ ▢ ▢ │▢ ▢ ▢ ▢ │▢ ▢ ▢ ▢            │                │              │ 32px
+├──────────┼───────────────────────────────────────────────┼────────────────┼──────────────┤
+│ KICK  ◉fx│ ■ ▢ ▢ ▢ │■ ▢ ▢ ▢ │■ ▢ ▢ ▢ │■ ▢ ▢ ▢            │ (◎)(◎)(◎) ·    │ ━━━━╋━━ -6dB │ 52px
+│ SNARE ◉fx│ ▢ ▢ ▢ ▢ │■ ▢ ▢ ▢ │▢ ▢ ▢ ▢ │■ ▢ ≋ ≋            │ (◎)(◎)(◎) ·    │ ━━━━╋━━      │       ≋ = roll
+│ HIHAT ◉fx│ ■ ▢ ■ ▢ │■ ▢ ■ ✕ │■ ▢ ■ ▢ │■ ▢ ■ ✕            │ (◎)(±)(◎)(◎)   │ ━━━━╋━━      │       ✕ = choke
+│ H.TOM ◉fx│ …                                             │ (◎)(◎)(◎) ·    │ ━━━━╋━━      │
+│ L.TOM ◉fx│ …                                             │ (◎)(◎)(◎) ·    │ ━━━━╋━━      │
+│ CRASH ◉fx│ …                                             │ (◎)(◎)(◎)(◎)   │ ━━━━╋━━      │
+│ RIDE  ◉fx│ …                                             │ (◎)(◎)(◎)(◎)   │ ━━━━╋━━      │
+│ TAMB  ◉fx│ …                                             │ (◎)(◎)(◎) ·    │ ━━━━╋━━      │
+├──────────┴───────────────────────────────────────────────┴────────────────┴──────────────┤
+│ FILTER      │ GROOVE          │ DIRT          │ SPACE                               │ OUT │ 150px GLOBAL RACK
+│ (HPF)(LPF)  │ (SWG)(RND)(ART) │ (SAT)(CLIP)   │ (ROOM)(SIZE)(OVHD)(BLEED)(BUZZ)     │ (M) │
+└──────────────────────────────────────────────────────────────────────────────────────────┘
+  110px        16 x 34px ≈ 560px                                         4 x 52px      130px
+```
+
+Zoning:
+
+- Root: `VStack` [Header, Accent row, 8 voice rows, Global rack].
+- Voice row: `HStack` [Name + FX on Out, Step grid, Knobs, Level fader].
+- Global rack: `HStack` of 5 groups, in this order: **FILTER, GROOVE, DIRT, SPACE, OUT**.
+
+### Voice rows
+
+| Voice | Knob 1 | Knob 2 | Knob 3 | Knob 4 | Steps |
+|---|---|---|---|---|---|
+| Kick | Decay | Drive | Detonate | - | hit |
+| Snare | Decay | Garageness | Slag | - | hit / roll |
+| Hi-Hat | Opening | Pitch (bipolar, ±12 st) | Scraping | Grab | hit / choke |
+| High Tom | Decay | Tension | Dislocate | - | hit |
+| Low Tom | Decay | Tension | Sub-Mutate | - | hit |
+| Crash | Decay | Abrasiveness | Grit-Buffer | Grab | hit / choke |
+| Ride | Decay | Dirt | Chop | Grab | hit / choke |
+| Tambourine | Decay | Jangle | Rattle-Rust | - | hit |
+
+- The 4th knob column always exists so the knobs line up from row to row. Voices
+  without Grab show a decorative artefact in that slot instead, a different one per
+  row: rusted screw, cigarette ash burn, band sticker, ecstasy pill stamp... Pure
+  decoration (bitmap, see Assets), never clickable.
+- **Grab is a knob, not a mode.** The choke itself is a step state in the grid (where
+  it happens); Grab is a continuous, automatable amount (how fast the hand or foot
+  closes, x4 slower to x4 faster), set once per voice like its other sculpting controls.
+- **Level** is a **horizontal fader** in the row (-60 dB to +6 dB, mark at 0 dB).
+- **FX on Out** is a small latching toggle next to the voice name.
+
+### Global rack
+
+| Group | Controls |
+|---|---|
+| FILTER | HPF, LPF (20 Hz - 20 kHz, bypassed at their end stop) |
+| GROOVE | Swing, Randomness, Artillery |
+| DIRT | Saturation, Clipper |
+| SPACE | Room Amount, Room Size, Overheads, Bleed, Snare Buzz |
+| OUT | Master Gain |
+
+## Sequencer interaction
+
+- **Step click** cycles off -> hit -> choke / roll (if the voice has one) -> off.
+- **Accent row**: one toggle per step, shared by all voices (TR-707 style).
+- **Beat grouping**: 4 groups of 4 steps, alternate shading and a ruler (1 . . . 2 . . .).
+- **Playhead**: highlights the current step column, hidden when the transport stops.
+- Step states are told apart **by shape, not only colour** (orange and red are close
+  for colour-blind users): hit = solid block, choke = cross, roll = double bar, accent =
+  LED above the step.
+
+### Displayed pattern = playing pattern
+
+The GUI always shows and edits the **active** pattern: one state, never out of sync
+with what is heard.
+
+- Clicking **A-D** in the header makes that pattern active: every pattern can be
+  edited from the GUI alone, with no MIDI clip in Ableton.
+- MIDI notes C1 - D#1 also switch the active pattern (for arrangement and live
+  switching). The GUI follows them: while a clip sends pattern notes, the next note
+  overrides a pattern picked by hand, as on the hardware.
+
+## Wear and rust zones
+
+| Zone | Wear | Reason |
+|---|---|---|
+| Frame, header corners, screws, logo | heavy | pure decoration |
+| Global rack background, between groups | medium | carries no information |
+| Knob caps | light patina | the pointer stays sharp |
+| Level faders: rail and cap | medium (scratched rail, worn cap edges) | they are touched constantly; the cap's centre line and the 0 dB mark stay sharp |
+| **Step cells, LEDs, playhead** | **never** | critical while playing |
+| **Value readouts (dB, %, st, Hz)** | **never** | must read at 75 % scale |
+| Voice labels | chipped screen-print, contrast >= 4.5:1 | legibility |
+
+## Assets
+
+Everything interactive is drawn procedurally (femtovg canvas), so it stays sharp from
+75 % to 150 % with no filmstrips; only static decoration is bitmap.
+
+| Element | Source |
+|---|---|
+| Knobs (unipolar, bipolar for Pitch) | procedural: value arc, pointer |
+| Level faders | procedural, plus the wear overlay on rail and cap |
+| Step cells (4 states + accent), playhead | procedural LEDs with glow |
+| A-D buttons, FX on Out toggles | procedural, TR-707 style |
+| Dirty metal background panel | PNG @1x and @2x |
+| Rust / grime overlay | PNG with alpha, only in the zones allowed above |
+| 4th-slot artefacts (Kick, Snare, High Tom, Low Tom, Tambourine) | 5 PNGs with alpha, @1x and @2x |
+| Font | embedded TTF, industrial stencil / DIN style (check the licence) |
+
+## Control behaviour
+
+All knobs and faders share the same gestures:
+
+- Vertical drag (knobs) / horizontal drag (faders), Shift for fine adjustment.
+- Double-click resets to the default value.
+- Value readout while hovering or dragging.
+- Begin / end gesture sent to the host around every drag, so automation recording in
+  Ableton works.
+
+## Known risks
+
+- `nih_plug_vizia` embeds an older vizia fork: use the pinned revision's code as the
+  reference, not the current vizia docs.
+- Step edits are not parameters: the DAW may not mark the project as modified, and they
+  are not undoable from the DAW. To check in Ableton as soon as the grid exists.
+- The playhead is polled at 30 - 60 Hz: redraw only the grid, never the whole window.

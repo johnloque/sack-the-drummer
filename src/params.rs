@@ -4,6 +4,7 @@
 //! `id_prefix` once a build has been used in a project.
 
 use nih_plug::prelude::*;
+use nih_plug_vizia::ViziaState;
 use std::sync::Arc;
 
 use crate::sequencer::PatternBank;
@@ -315,6 +316,11 @@ pub struct SackParams {
     /// The 4 patterns (A-D), saved in the DAW project. Not automatable.
     #[persist = "patterns"]
     pub patterns: Arc<PatternBank>,
+
+    // ---- Editor ----------------------------------------------------------------
+    /// Editor window state (user scale factor), saved in the DAW project. Not automatable.
+    #[persist = "editor-state"]
+    pub editor_state: Arc<ViziaState>,
 }
 
 impl Default for SackParams {
@@ -418,6 +424,8 @@ impl Default for SackParams {
             artillery: percent("Artillery", 0.5),
 
             patterns: Arc::new(PatternBank::default()),
+
+            editor_state: crate::editor::default_state(),
         }
     }
 }
