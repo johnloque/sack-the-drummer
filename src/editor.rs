@@ -372,20 +372,33 @@ fn voice_row(cx: &mut Context, voice: usize, row: VoiceRow) {
     .class("voice-row");
 }
 
+/// The effect groups zigzag (one column per knob, every other knob lower); OUT has the
+/// biggest knob, centred in the space left on the right.
 fn global_rack(cx: &mut Context) {
+    let [groups @ .., (out_name, out_knobs)] = rack_groups();
     HStack::new(cx, |cx| {
-        for (name, knobs) in rack_groups() {
+        for (name, knobs) in groups {
             VStack::new(cx, |cx| {
                 Label::new(cx, name).class("caption");
                 HStack::new(cx, |cx| {
-                    for &(label, map) in knobs {
-                        Knob::new(cx, Data::params, map, label).class("large");
+                    for (i, &(label, map)) in knobs.iter().enumerate() {
+                        Knob::new(cx, Data::params, map, label)
+                            .class("large")
+                            .toggle_class("zag", i % 2 == 1);
                     }
                 })
                 .class("rack-knobs");
             })
             .class("rack-group");
         }
+        VStack::new(cx, |cx| {
+            Label::new(cx, out_name).class("caption");
+            for &(label, map) in out_knobs {
+                Knob::new(cx, Data::params, map, label).class("master");
+            }
+        })
+        .class("rack-group")
+        .id("out");
     })
     .id("rack");
 }

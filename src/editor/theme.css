@@ -233,6 +233,7 @@ fx-toggle.on.dim label {
 /* ---- Custom knob (G3) ----
  * Voice rows: fills the 52 px row, 10 px caption, then a 32 px face centred on the row axis.
  * Global rack (.large): 64 px wide, 12 px caption, then a 48 px face.
+ * OUT (.master): 88 px wide, 14 px caption, then a 72 px face.
  */
 
 knob {
@@ -276,6 +277,22 @@ knob.large .knob-caption > label {
 knob.large knob-face {
   width: 48px;
   height: 48px;
+}
+knob.master {
+  width: 88px;
+  height: 86px;
+}
+knob.master .knob-caption {
+  height: 14px;
+}
+knob.master .knob-caption > label {
+  width: 88px;
+  height: 14px;
+  font-size: 11;
+}
+knob.master knob-face {
+  width: 72px;
+  height: 72px;
 }
 
 /* ---- Custom Level fader (G4) ----
@@ -322,11 +339,11 @@ fader-face {
 
 /* ---- Global rack ---- */
 
-/* Groups spread evenly over the full width, centred vertically in the remaining height. */
+/* The effect groups packed on the left, OUT filling the rest; all centred vertically. */
 #rack {
   height: 1s;
   top: 8px;
-  col-between: 1s;
+  col-between: 32px;
   child-left: 24px;
   child-right: 24px;
   child-top: 1s;
@@ -334,18 +351,31 @@ fader-face {
   border-color: #3a3633;
   border-width: 1px;
 }
+/* Zigzag: one 64 px column per knob, every other knob 36 px lower. The rows overlap in
+ * height but never touch, being in different columns: 96 px instead of 2 x 60. */
 .rack-knobs {
   width: auto;
-  height: auto;
-  col-between: 8px;
+  height: 96px;
+  col-between: 0px;
 }
+knob.large.zag {
+  top: 36px;
+}
+/* Explicit height: an auto-height group is measured without its knobs in this vizia fork,
+ * so the rack would centre it as if it were only its caption (and push the knobs out). */
 .rack-group {
   width: auto;
+  height: 120px;
   row-between: 6px;
 }
 .rack-group > label {
   height: 18px;
   color: #ff6a1a;
+}
+#out {
+  width: 1s;
+  child-left: 1s;
+  child-right: 1s;
 }
 .caption {
   width: auto;

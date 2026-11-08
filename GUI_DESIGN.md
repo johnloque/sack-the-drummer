@@ -78,6 +78,18 @@ Zoning:
 | SPACE | Room Amount, Room Size, Overheads, Bleed, Snare Buzz |
 | OUT | Master Gain |
 
+Layout: the four effect groups are packed on the left, each laid out as a zigzag (one
+column per knob, every other knob lower), so a group reads diagonally:
+
+```
+FILTER   GROOVE    DIRT    SPACE
+ O .     O . O     O .     O . O . O
+ . O     . O .     . O     . O . O .
+```
+
+OUT fills the space left on the right, its knob centred and the biggest of the panel
+(72 px face, against 48 px for the effects and 32 px for the voices).
+
 ## Sequencer interaction
 
 - **Step click** cycles off -> hit -> choke / roll (if the voice has one) -> off.
