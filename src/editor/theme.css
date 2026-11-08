@@ -196,35 +196,16 @@ param-button.fx-toggle:checked {
   child-space: 1s;
 }
 
-/* ---- Knobs and faders (stand-ins until G3 / G4) ----
- * A knob cell fills the row: 13 px caption, then the 26 px control centred on the row axis.
- */
+/* ---- Knob slots and faders (fader stand-in until G4) ---- */
 
-.knobs,
-.rack-knobs {
+.knobs {
   width: auto;
   height: 52px;
   col-between: 4px;
 }
-.knob-cell,
 .artefact-slot {
   width: 52px;
   height: 52px;
-}
-.knob-label {
-  width: 52px;
-  height: 13px;
-  font-size: 9;
-  color: #a39a8e;
-  child-left: 1s;
-  child-right: 1s;
-  child-bottom: 0px;
-}
-param-slider.knob {
-  width: 52px;
-  height: 26px;
-  font-size: 10;
-  border-color: #4a4540;
 }
 param-slider.level-fader {
   width: 130px;
@@ -238,6 +219,54 @@ param-slider .fill {
   background-color: #ff6a1a66;
 }
 
+/* ---- Custom knob (G3) ----
+ * Voice rows: fills the 52 px row, 10 px caption, then a 32 px face centred on the row axis.
+ * Global rack (.large): 64 px wide, 12 px caption, then a 48 px face.
+ */
+
+knob {
+  width: 52px;
+  height: 52px;
+}
+.knob-caption {
+  height: 10px;
+}
+.knob-caption > label {
+  width: 52px;
+  height: 10px;
+  font-size: 9;
+  color: #a39a8e;
+  child-left: 1s;
+  child-right: 1s;
+  child-top: 0px;
+  child-bottom: 0px;
+}
+knob-face {
+  width: 32px;
+  height: 32px;
+  left: 1s;
+  right: 1s;
+  background-color: #2b2724;
+  border-color: #3a3633;
+  color: #ff6a1a;
+}
+knob.large {
+  width: 64px;
+  height: 60px;
+}
+knob.large .knob-caption {
+  height: 12px;
+}
+knob.large .knob-caption > label {
+  width: 64px;
+  height: 12px;
+  font-size: 10;
+}
+knob.large knob-face {
+  width: 48px;
+  height: 48px;
+}
+
 /* Hover feedback: shows the widget really receives the mouse. */
 param-slider:hover,
 param-button:hover {
@@ -246,7 +275,6 @@ param-button:hover {
 
 /* Decoration and captions never take the mouse from the controls. */
 .placeholder,
-.knob-label,
 .voice-label,
 .caption,
 .artefact-slot,
@@ -267,6 +295,11 @@ param-button:hover {
   child-bottom: 1s;
   border-color: #3a3633;
   border-width: 1px;
+}
+.rack-knobs {
+  width: auto;
+  height: auto;
+  col-between: 8px;
 }
 .rack-group {
   width: auto;

@@ -12,6 +12,10 @@ use nih_plug_vizia::{assets, create_vizia_editor, ViziaState, ViziaTheming};
 use std::sync::atomic::{AtomicI8, Ordering};
 use std::sync::Arc;
 
+mod knob;
+
+use knob::Knob;
+
 use crate::params::SackParams;
 use crate::sequencer::{Step, NUM_STEPS, PATTERN_NAMES};
 use crate::NUM_VOICES;
@@ -77,14 +81,14 @@ type FloatMap = fn(&Arc<SackParams>) -> &FloatParam;
 type BoolMap = fn(&Arc<SackParams>) -> &BoolParam;
 
 /// A knob: its short panel label and its parameter.
-type Knob = (&'static str, FloatMap);
+type KnobSpec = (&'static str, FloatMap);
 
 /// One voice row, in output-bus order.
 struct VoiceRow {
     label: &'static str,
     fx_on_out: BoolMap,
     /// Up to 4 knobs; the 4th slot holds Grab or a decorative artefact.
-    knobs: [Option<Knob>; 4],
+    knobs: [Option<KnobSpec>; 4],
     level: FloatMap,
 }
 
@@ -182,7 +186,7 @@ fn voice_rows() -> [VoiceRow; NUM_VOICES] {
 }
 
 /// The global rack groups, left to right.
-fn rack_groups() -> [(&'static str, &'static [Knob]); 5] {
+fn rack_groups() -> [(&'static str, &'static [KnobSpec]); 5] {
     [
         ("FILTER", &[("HPF", |p| &p.hpf_cutoff), ("LPF", |p| &p.lpf_cutoff)]),
         (
@@ -348,7 +352,9 @@ fn voice_row(cx: &mut Context, voice: usize, row: VoiceRow) {
         HStack::new(cx, |cx| {
             for knob in row.knobs {
                 match knob {
-                    Some((label, map)) => knob_cell(cx, label, map),
+                    Some((label, map)) => {
+                        Knob::new(cx, Data::params, map, label);
+                    }
                     // Decorative artefact slot (rusted screw, sticker...), from G7.
                     None => {
                         Element::new(cx).class("artefact-slot");
@@ -365,15 +371,6 @@ fn voice_row(cx: &mut Context, voice: usize, row: VoiceRow) {
     .class("voice-row");
 }
 
-/// Stand-in for the custom knob of G3: a small caption over a compact slider.
-fn knob_cell(cx: &mut Context, label: &'static str, map: FloatMap) {
-    VStack::new(cx, |cx| {
-        Label::new(cx, label).class("knob-label");
-        ParamSlider::new(cx, Data::params, map).class("knob");
-    })
-    .class("knob-cell");
-}
-
 fn global_rack(cx: &mut Context) {
     HStack::new(cx, |cx| {
         for (name, knobs) in rack_groups() {
@@ -381,7 +378,7 @@ fn global_rack(cx: &mut Context) {
                 Label::new(cx, name).class("caption");
                 HStack::new(cx, |cx| {
                     for &(label, map) in knobs {
-                        knob_cell(cx, label, map);
+                        Knob::new(cx, Data::params, map, label).class("large");
                     }
                 })
                 .class("rack-knobs");
