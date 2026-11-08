@@ -13,6 +13,7 @@ use nih_plug_vizia::widgets::util::ModifiersExt;
 use std::f32::consts::PI;
 
 use super::gesture::{self, Drag};
+use super::worn::WornLabel;
 
 /// The knob sweeps 270°, from 7:30 to 4:30. femtovg angles start at 3 o'clock and grow
 /// clockwise (the y axis points down).
@@ -66,8 +67,8 @@ impl Knob {
                 // The children never take the mouse: hovering them would steal the knob's
                 // enter / leave events.
                 ZStack::new(cx, |cx| {
-                    Label::new(cx, caption).display(Knob::show_value.map(|shown| !shown));
-                    Label::new(cx, value_text).display(Knob::show_value);
+                    WornLabel::new(cx, &caption.to_lowercase()).display(Knob::show_value.map(|shown| !shown));
+                    Label::new(cx, value_text).class("knob-value").display(Knob::show_value);
                 })
                 .class("knob-caption")
                 .hoverable(false);

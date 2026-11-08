@@ -7,19 +7,22 @@
 
 use nih_plug::prelude::*;
 use nih_plug_vizia::vizia::prelude::*;
-use nih_plug_vizia::{assets, create_vizia_editor, ViziaState, ViziaTheming};
+use nih_plug_vizia::{create_vizia_editor, ViziaState, ViziaTheming};
 use std::sync::atomic::{AtomicI8, Ordering};
 use std::sync::Arc;
 
 mod fader;
+mod fonts;
 mod fx_toggle;
 mod gesture;
 mod knob;
 mod wear;
+mod worn;
 
 use fader::Fader;
 use fx_toggle::FxToggle;
 use knob::Knob;
+use worn::WornLabel;
 
 use crate::params::SackParams;
 use crate::sequencer::{Step, NUM_STEPS, PATTERN_NAMES};
@@ -227,7 +230,7 @@ pub(crate) fn create(
     editor_state: Arc<ViziaState>,
 ) -> Option<Box<dyn Editor>> {
     create_vizia_editor(editor_state, ViziaTheming::Custom, move |cx, _| {
-        assets::register_noto_sans_light(cx);
+        fonts::register(cx);
 
         if let Err(err) = cx.add_stylesheet(include_style!("src/editor/theme.css")) {
             nih_error!("Failed to load stylesheet: {err:?}")
@@ -253,9 +256,9 @@ pub(crate) fn create(
 
 fn header(cx: &mut Context) {
     HStack::new(cx, |cx| {
-        Label::new(cx, "SACK THE DRUMMER").id("title");
+        WornLabel::new(cx, "SACK THE DRUMMER").id("title");
         HStack::new(cx, |cx| {
-            Label::new(cx, "PATTERN").class("caption");
+            WornLabel::new(cx, "PATTERN").class("caption");
             for (pattern, name) in PATTERN_NAMES.into_iter().enumerate() {
                 Label::new(cx, name)
                     .class("pattern-button")
@@ -278,7 +281,7 @@ fn header(cx: &mut Context) {
 
 fn accent_row(cx: &mut Context) {
     HStack::new(cx, |cx| {
-        Label::new(cx, "ACCENT").class("voice-name");
+        WornLabel::new(cx, "ACCENT").class("voice-name");
         VStack::new(cx, |cx| {
             // Beat ruler: the beat number on its first 16th, dots on the others.
             HStack::new(cx, |cx| {
@@ -345,7 +348,7 @@ fn step_cell<V: View>(handle: Handle<'_, V>, step: usize) -> Handle<'_, V> {
 fn voice_row(cx: &mut Context, voice: usize, row: VoiceRow) {
     HStack::new(cx, |cx| {
         HStack::new(cx, |cx| {
-            Label::new(cx, row.label).class("voice-label");
+            WornLabel::new(cx, row.label).class("voice-label");
             FxToggle::new(cx, Data::params, row.fx_on_out);
         })
         .class("voice-name");
@@ -379,7 +382,7 @@ fn global_rack(cx: &mut Context) {
     HStack::new(cx, |cx| {
         for (name, knobs) in groups {
             VStack::new(cx, |cx| {
-                Label::new(cx, name).class("caption");
+                WornLabel::new(cx, name).class("caption");
                 HStack::new(cx, |cx| {
                     for (i, &(label, map)) in knobs.iter().enumerate() {
                         Knob::new(cx, Data::params, map, label)
@@ -392,7 +395,7 @@ fn global_rack(cx: &mut Context) {
             .class("rack-group");
         }
         VStack::new(cx, |cx| {
-            Label::new(cx, out_name).class("caption");
+            WornLabel::new(cx, out_name).class("caption");
             for &(label, map) in out_knobs {
                 Knob::new(cx, Data::params, map, label).class("master");
             }

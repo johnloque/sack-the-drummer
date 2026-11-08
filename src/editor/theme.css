@@ -1,8 +1,12 @@
-/* G1 skeleton styles: zoning and legibility only. The real theme comes in G6. */
+/* Theme. Typefaces (G6, embedded by fonts.rs): Barlow Condensed by default, Saira Stencil One
+ * for the title and section names, Electrolize for the knob captions, Rajdhani for the knob
+ * values, Share Tech Mono for the other readouts and the transport. */
 
 #root {
   background-color: #161514;
   color: #d8d0c4;
+  font-family: "Barlow Condensed";
+  font-weight: medium;
   font-size: 13;
   child-space: 8px;
   row-between: 0px;
@@ -16,12 +20,14 @@
   child-top: 1s;
   child-bottom: 1s;
 }
+/* Sized to its text, so the print wear (worn.rs) lands on the letters. */
 #title {
   color: #ff6a1a;
-  font-size: 24;
-  width: 1s;
+  font-size: 28;
+  width: auto;
 }
 #pattern-selector {
+  left: 1s;
   width: auto;
   col-between: 6px;
   child-top: 1s;
@@ -71,8 +77,10 @@
   bottom: 1s;
   col-between: 6px;
 }
-/* The ACCENT caption is a bare label: centre its text like the voice names. */
+/* The ACCENT caption is a bare label: centre its text like the voice names, on the accent
+ * cells' axis (34 px: the grid is centred, with the 16 px ruler above the cells). */
 label.voice-name {
+  top: 19px;
   child-top: 1s;
   child-bottom: 1s;
 }
@@ -148,7 +156,7 @@ fx-toggle.on.dim label {
 }
 .ruler-mark {
   height: 14px;
-  font-size: 10;
+  font-size: 11;
   color: #6a635b;
   child-left: 1s;
   child-right: 1s;
@@ -231,9 +239,11 @@ fx-toggle.on.dim label {
 }
 
 /* ---- Custom knob (G3) ----
- * Voice rows: fills the 52 px row, 10 px caption, then a 32 px face centred on the row axis.
- * Global rack (.large): 64 px wide, 12 px caption, then a 48 px face.
- * OUT (.master): 88 px wide, 14 px caption, then a 72 px face.
+ * Voice rows: fills the 52 px row, a 30 px face centred on the row axis; the 12 px caption
+ * rides 6 px over the top of the row (into the empty bottom of the row above), so it clears
+ * the face by 5 px.
+ * Global rack (.large): 64 px wide, 14 px caption, 6 px gap, then a 48 px face.
+ * OUT (.master): 88 px wide, 16 px caption, 8 px gap, then a 72 px face.
  */
 
 knob {
@@ -241,12 +251,13 @@ knob {
   height: 52px;
 }
 .knob-caption {
-  height: 10px;
+  height: 12px;
+  top: -6px;
 }
 .knob-caption > label {
   width: 52px;
-  height: 10px;
-  font-size: 9;
+  height: 12px;
+  font-size: 11;
   color: #a39a8e;
   child-left: 1s;
   child-right: 1s;
@@ -254,8 +265,9 @@ knob {
   child-bottom: 0px;
 }
 knob-face {
-  width: 32px;
-  height: 32px;
+  width: 30px;
+  height: 30px;
+  top: 5px;
   left: 1s;
   right: 1s;
   background-color: #2b2724;
@@ -264,35 +276,39 @@ knob-face {
 }
 knob.large {
   width: 64px;
-  height: 60px;
+  height: 68px;
 }
 knob.large .knob-caption {
-  height: 12px;
+  height: 14px;
+  top: 0px;
 }
 knob.large .knob-caption > label {
   width: 64px;
-  height: 12px;
-  font-size: 10;
+  height: 14px;
+  font-size: 12;
 }
 knob.large knob-face {
   width: 48px;
   height: 48px;
+  top: 6px;
 }
 knob.master {
   width: 88px;
-  height: 86px;
+  height: 96px;
 }
 knob.master .knob-caption {
-  height: 14px;
+  height: 16px;
+  top: 0px;
 }
 knob.master .knob-caption > label {
   width: 88px;
-  height: 14px;
-  font-size: 11;
+  height: 16px;
+  font-size: 13;
 }
 knob.master knob-face {
   width: 72px;
   height: 72px;
+  top: 8px;
 }
 
 /* ---- Custom Level fader (G4) ----
@@ -309,7 +325,7 @@ fader {
 .fader-readout > label {
   width: 130px;
   height: 13px;
-  font-size: 9;
+  font-size: 11;
   color: #a39a8e;
   child-left: 1s;
   child-right: 1s;
@@ -326,6 +342,56 @@ fader-face {
   outline-color: #e2dccf;
   caret-color: #b9a47e;
   selection-color: #9a9188;
+}
+
+/* ---- Typography roles (G6) ---- */
+
+/* Worn print (worn.rs): the specks and scratches are the panel showing through. */
+.worn {
+  caret-color: #161514;
+}
+/* Knob captions: lowercase sci-fi print (knob.rs lowercases them), a size up from the other
+ * labels for the lower x-height. Their values stay on the LCD font below. */
+.knob-caption > .worn {
+  font-family: "Electrolize";
+  font-weight: regular;
+  font-size: 12;
+}
+knob.large .knob-caption > .worn {
+  font-size: 13;
+}
+knob.master .knob-caption > .worn {
+  font-size: 14;
+}
+
+/* Stencilled on the case. Saira Stencil One has a single weight. */
+#title,
+.caption,
+.pattern-button {
+  font-family: "Saira Stencil One";
+  font-weight: regular;
+}
+.voice-label,
+label.voice-name,
+.step {
+  font-weight: semi-bold;
+}
+/* Readouts: a small LCD. */
+#transport,
+.ruler-mark,
+.fader-readout > label {
+  font-family: "Share Tech Mono";
+  font-weight: regular;
+}
+/* Knob values (shown on hover): narrow, so "-12.00 st" fits the 52 px voice knobs at 12 px. */
+.knob-caption > .knob-value {
+  font-family: "Rajdhani";
+  font-weight: semi-bold;
+  font-size: 12;
+}
+knob.large .knob-caption > .knob-value,
+knob.master .knob-caption > .knob-value {
+  font-size: 13;
 }
 
 /* Decoration and captions never take the mouse from the controls. */
@@ -351,15 +417,15 @@ fader-face {
   border-color: #3a3633;
   border-width: 1px;
 }
-/* Zigzag: one 64 px column per knob, every other knob 36 px lower. The rows overlap in
- * height but never touch, being in different columns: 96 px instead of 2 x 60. */
+/* Zigzag: one 64 px column per knob, every other knob 28 px lower. The rows overlap in
+ * height but never touch, being in different columns: 96 px instead of 2 x 68. */
 .rack-knobs {
   width: auto;
   height: 96px;
   col-between: 0px;
 }
 knob.large.zag {
-  top: 36px;
+  top: 28px;
 }
 /* Explicit height: an auto-height group is measured without its knobs in this vizia fork,
  * so the rack would centre it as if it were only its caption (and push the knobs out). */
