@@ -12,16 +12,15 @@ use nih_plug_vizia::widgets::param_base::ParamWidgetBase;
 use nih_plug_vizia::widgets::util::ModifiersExt;
 use std::f32::consts::PI;
 
+use super::gesture::{self, Drag};
+
 /// The knob sweeps 270°, from 7:30 to 4:30. femtovg angles start at 3 o'clock and grow
 /// clockwise (the y axis points down).
 const START_ANGLE: f32 = 0.75 * PI;
 const SWEEP: f32 = 1.5 * PI;
 
-/// Vertical drag distance for the full range, in logical pixels (so the feel does not change
-/// with the GUI scale or a HiDPI screen).
+/// Vertical drag distance for the full range, in logical pixels.
 const DRAG_RANGE: f32 = 200.0;
-/// Shift makes the drag this much finer.
-const FINE_FACTOR: f32 = 10.0;
 
 #[derive(Lens)]
 pub struct Knob {
@@ -30,16 +29,6 @@ pub struct Knob {
     hovered: bool,
     /// Whether the caption shows the value instead of the knob's name.
     show_value: bool,
-}
-
-/// A drag in progress. The anchor moves when Shift is pressed or released, so switching between
-/// coarse and fine never makes the value jump.
-pub struct Drag {
-    anchor_y: f32,
-    anchor_value: f32,
-    fine: bool,
-    /// The last value sent: the parameter itself only follows once the host has applied it.
-    value: f32,
 }
 
 impl Knob {
@@ -95,13 +84,6 @@ impl Knob {
             }),
         )
     }
-
-    fn reset(&self, cx: &mut EventContext) {
-        self.param_base.begin_set_parameter(cx);
-        self.param_base
-            .set_normalized_value(cx, self.param_base.default_normalized_value());
-        self.param_base.end_set_parameter(cx);
-    }
 }
 
 impl View for Knob {
@@ -114,13 +96,12 @@ impl View for Knob {
             WindowEvent::MouseEnter => self.hovered = true,
             WindowEvent::MouseLeave => self.hovered = false,
             WindowEvent::MouseDown(MouseButton::Left) if !cx.modifiers().command() => {
-                let value = self.param_base.unmodulated_normalized_value();
-                self.drag = Some(Drag {
-                    anchor_y: cx.mouse().cursory,
-                    anchor_value: value,
-                    fine: cx.modifiers().shift(),
-                    value,
-                });
+                // Up raises the value.
+                self.drag = Some(Drag::start(
+                    -cx.mouse().cursory,
+                    self.param_base.unmodulated_normalized_value(),
+                    cx.modifiers().shift(),
+                ));
                 cx.capture();
                 cx.set_active(true);
                 self.param_base.begin_set_parameter(cx);
@@ -129,22 +110,13 @@ impl View for Knob {
             WindowEvent::MouseDown(MouseButton::Left)
             | WindowEvent::MouseDoubleClick(MouseButton::Left)
             | WindowEvent::MouseDown(MouseButton::Right) => {
-                self.reset(cx);
+                gesture::reset(&self.param_base, cx);
                 meta.consume();
             }
             WindowEvent::MouseMove(_, y) => {
                 if let Some(drag) = &mut self.drag {
-                    let fine = cx.modifiers().shift();
-                    if fine != drag.fine {
-                        drag.anchor_y = *y;
-                        drag.anchor_value = drag.value;
-                        drag.fine = fine;
-                    }
-                    let range = if fine { DRAG_RANGE * FINE_FACTOR } else { DRAG_RANGE };
-                    // Up is positive; mouse coordinates are physical pixels.
-                    let dragged = cx.physical_to_logical(drag.anchor_y - *y);
-                    drag.value = (drag.anchor_value + dragged / range).clamp(0.0, 1.0);
-                    self.param_base.set_normalized_value(cx, drag.value);
+                    let value = drag.update(cx, -*y, cx.modifiers().shift(), DRAG_RANGE);
+                    self.param_base.set_normalized_value(cx, value);
                 }
             }
             WindowEvent::MouseUp(MouseButton::Left) if self.drag.is_some() => {

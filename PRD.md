@@ -11,7 +11,7 @@ A multi-out VST3 drum machine plugin designed for the "Industrial Rave Rock" gen
 
 ## 3. Drum Elements & Expressive Parameters
 The plugin synthesizes 8 distinct physical drum channels. Each channel exposes to the DAW:
-- **`Level`** – the channel's mix level (dB), applied to both its individual output and its contribution to the Master bus. In the GUI it is a **fader**.
+- **`Level`** – the channel's mix level (-32 dB to +6 dB), applied to both its individual output and its contribution to the Master bus. In the GUI it is a **fader**.
 - **Exactly 3 dedicated sculpting parameters** for automated destruction and sculpting, listed below. In the GUI they are **rotary knobs**.
 
 1. **Kick** (Analog transient core)

@@ -7,13 +7,18 @@
 
 use nih_plug::prelude::*;
 use nih_plug_vizia::vizia::prelude::*;
-use nih_plug_vizia::widgets::*;
 use nih_plug_vizia::{assets, create_vizia_editor, ViziaState, ViziaTheming};
 use std::sync::atomic::{AtomicI8, Ordering};
 use std::sync::Arc;
 
+mod fader;
+mod fx_toggle;
+mod gesture;
 mod knob;
+mod wear;
 
+use fader::Fader;
+use fx_toggle::FxToggle;
 use knob::Knob;
 
 use crate::params::SackParams;
@@ -341,9 +346,7 @@ fn voice_row(cx: &mut Context, voice: usize, row: VoiceRow) {
     HStack::new(cx, |cx| {
         HStack::new(cx, |cx| {
             Label::new(cx, row.label).class("voice-label");
-            ParamButton::new(cx, Data::params, row.fx_on_out)
-                .with_label("FX")
-                .class("fx-toggle");
+            FxToggle::new(cx, Data::params, row.fx_on_out);
         })
         .class("voice-name");
 
@@ -364,9 +367,7 @@ fn voice_row(cx: &mut Context, voice: usize, row: VoiceRow) {
         })
         .class("knobs");
 
-        ParamSlider::new(cx, Data::params, row.level)
-            .set_style(ParamSliderStyle::FromLeft)
-            .class("level-fader");
+        Fader::new(cx, Data::params, row.level);
     })
     .class("voice-row");
 }

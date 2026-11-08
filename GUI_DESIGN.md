@@ -65,7 +65,7 @@ Zoning:
 - **Grab is a knob, not a mode.** The choke itself is a step state in the grid (where
   it happens); Grab is a continuous, automatable amount (how fast the hand or foot
   closes, x4 slower to x4 faster), set once per voice like its other sculpting controls.
-- **Level** is a **horizontal fader** in the row (-60 dB to +6 dB, mark at 0 dB).
+- **Level** is a **horizontal fader** in the row (-32 dB to +6 dB, mark at 0 dB).
 - **FX on Out** is a small latching toggle next to the voice name.
 
 ### Global rack
@@ -118,7 +118,7 @@ with what is heard.
 | Frame, header corners, screws, logo | heavy | pure decoration |
 | Global rack background, between groups | medium | carries no information |
 | Knob caps | light patina | the pointer stays sharp |
-| Level faders: rail and cap | medium (scratched rail, worn cap edges) | they are touched constantly; the cap's centre line and the 0 dB mark stay sharp |
+| Level faders: rail and cap | medium (scratched rail, worn cap edges) | they are touched constantly; the cap's centre line stays sharp; the 0 dB mark is hand-made (chalk stroke or tape strip, leaning, ends cut askew), unique to each voice |
 | **Step cells, LEDs, playhead** | **never** | critical while playing |
 | **Value readouts (dB, %, st, Hz)** | **never** | must read at 75 % scale |
 | Voice labels | chipped screen-print, contrast >= 4.5:1 | legibility |

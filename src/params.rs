@@ -20,6 +20,11 @@ fn percent(name: impl Into<String>, default: f32) -> FloatParam {
         .with_string_to_value(formatters::s2v_f32_percentage())
 }
 
+/// Voice Level range, in dB. Nobody mixes a voice lower than -32 dB, so the fader's travel
+/// is spent on the useful part.
+const LEVEL_MIN_DB: f32 = -32.0;
+const LEVEL_MAX_DB: f32 = 6.0;
+
 /// Voice mix level (linear gain, displayed in dB). Shown as a fader in the GUI,
 /// unlike the 3 sculpting controls which are knobs.
 fn level(voice: &str) -> FloatParam {
@@ -27,9 +32,9 @@ fn level(voice: &str) -> FloatParam {
         format!("{voice} Level"),
         util::db_to_gain(-6.0),
         FloatRange::Skewed {
-            min: util::db_to_gain(-60.0),
-            max: util::db_to_gain(6.0),
-            factor: FloatRange::gain_skew_factor(-60.0, 6.0),
+            min: util::db_to_gain(LEVEL_MIN_DB),
+            max: util::db_to_gain(LEVEL_MAX_DB),
+            factor: FloatRange::gain_skew_factor(LEVEL_MIN_DB, LEVEL_MAX_DB),
         },
     )
     .with_smoother(SmoothingStyle::Logarithmic(20.0))

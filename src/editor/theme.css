@@ -82,17 +82,39 @@ label.voice-name {
   child-top: 1s;
   child-bottom: 1s;
 }
-param-button.fx-toggle {
-  width: 36px;
-  height: 24px;
+/* FX on Out (G4): "● FX", like a camcorder's REC overlay. Lit = orange, off = dull ring. */
+fx-toggle {
+  width: 40px;
+  height: 20px;
   top: 1s;
   bottom: 1s;
-  font-size: 11;
-  border-color: #4a4540;
 }
-param-button.fx-toggle:checked {
-  background-color: #ff6a1a;
-  color: #161514;
+fx-toggle > hstack {
+  col-between: 3px;
+}
+fx-symbol {
+  width: 20px;
+  height: 20px;
+  color: #ff6a1a;
+  border-color: #5a534c;
+}
+fx-toggle:hover fx-symbol {
+  border-color: #a39a8e;
+}
+fx-toggle label {
+  width: auto;
+  height: 20px;
+  font-size: 11;
+  color: #6a635b;
+  child-top: 1s;
+  child-bottom: 1s;
+}
+fx-toggle.on label {
+  color: #ff6a1a;
+}
+/* The bulb dipping: same as DIM_ALPHA in fx_toggle.rs. */
+fx-toggle.on.dim label {
+  color: #ff6a1a59;
 }
 .grid {
   width: 560px;
@@ -196,7 +218,7 @@ param-button.fx-toggle:checked {
   child-space: 1s;
 }
 
-/* ---- Knob slots and faders (fader stand-in until G4) ---- */
+/* ---- Knob slots ---- */
 
 .knobs {
   width: auto;
@@ -206,17 +228,6 @@ param-button.fx-toggle:checked {
 .artefact-slot {
   width: 52px;
   height: 52px;
-}
-param-slider.level-fader {
-  width: 130px;
-  height: 26px;
-  top: 1s;
-  bottom: 1s;
-  font-size: 11;
-  border-color: #4a4540;
-}
-param-slider .fill {
-  background-color: #ff6a1a66;
 }
 
 /* ---- Custom knob (G3) ----
@@ -267,10 +278,37 @@ knob.large knob-face {
   height: 48px;
 }
 
-/* Hover feedback: shows the widget really receives the mouse. */
-param-slider:hover,
-param-button:hover {
-  border-color: #ff6a1a;
+/* ---- Custom Level fader (G4) ----
+ * Fills the row: 13 px readout, then a 26 px face centred on the row axis.
+ */
+
+fader {
+  width: 130px;
+  height: 52px;
+}
+.fader-readout {
+  height: 13px;
+}
+.fader-readout > label {
+  width: 130px;
+  height: 13px;
+  font-size: 9;
+  color: #a39a8e;
+  child-left: 1s;
+  child-right: 1s;
+  child-top: 0px;
+  child-bottom: 0px;
+}
+fader-face {
+  width: 130px;
+  height: 26px;
+  background-color: #2b2724;
+  border-color: #3a3633;
+  color: #ff6a1a;
+  /* 0 dB mark: chalk or aged tape (see UnityMark in fader.rs). */
+  outline-color: #e2dccf;
+  caret-color: #b9a47e;
+  selection-color: #9a9188;
 }
 
 /* Decoration and captions never take the mouse from the controls. */
