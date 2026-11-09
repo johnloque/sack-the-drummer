@@ -1,7 +1,8 @@
 //! A step pad seen from above: a worn rubber key sitting in a well of the panel, with an LED
 //! under it. Each pad is cut and worn its own way (offset, uneven corners, a slight twist,
 //! dust, scratches, finger grease, sometimes a fingerprint), and the pads on the beat, struck
-//! the most, are the most polished and the least dusty.
+//! the most, are the most polished and the least dusty. The pattern keys A-D are the same
+//! keys, with their letter printed on.
 //!
 //! Lit, the LED shines through the translucent rubber: its colour is mixed into the rubber's
 //! rather than painted over it, brightest in a hot spot. Chokes and rolls are scribbled on the
@@ -13,6 +14,7 @@ use std::f32::consts::PI;
 
 use super::glow;
 use super::wear::Wear;
+use super::worn::WornLabel;
 
 /// Radius of the well's corners, in logical pixels.
 const WELL_RADIUS: f32 = 3.0;
@@ -59,6 +61,18 @@ impl StepPad {
                     .height(Percentage(100.0))
                     .hoverable(false);
             });
+        })
+    }
+
+    /// The same, with a label printed on it.
+    pub fn with_label<'a>(
+        cx: &'a mut Context,
+        row: usize,
+        step: usize,
+        text: &'static str,
+    ) -> Handle<'a, Self> {
+        Self::pad(row, step).build(cx, move |cx| {
+            WornLabel::new(cx, text).hoverable(false);
         })
     }
 

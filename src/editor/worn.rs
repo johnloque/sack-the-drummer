@@ -1,8 +1,9 @@
 //! Worn print: a label drawn like screen-printed ink on a used panel, so the text never looks
 //! typeset. The ink bleeds a little (faint copies around the print, a cheap blur), then the
 //! panel shows through specks, a worn-off patch and a scratch or two, drawn on top in the
-//! panel colour (`caret-color` in the stylesheet). The wear is seeded with the text, so each
-//! label keeps its own damage at every GUI scale. Value readouts are never worn.
+//! panel colour (`outline-color` in the stylesheet; `caret-color` stays transparent, or vizia
+//! draws a text caret in it). The wear is seeded with the text, so each label keeps its own
+//! damage at every GUI scale. Value readouts are never worn.
 
 use nih_plug_vizia::vizia::prelude::*;
 use nih_plug_vizia::vizia::vg;
@@ -85,7 +86,7 @@ impl View for WornLabel {
         canvas.restore();
         cx.draw_text_and_selection(canvas);
 
-        let panel: vg::Color = cx.caret_color().into();
+        let panel: vg::Color = cx.outline_color().into();
         let mut wear = Wear::new(self.seed);
 
         // Specks: small irregular chips, some cutting through a stroke.

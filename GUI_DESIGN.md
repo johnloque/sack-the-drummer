@@ -10,6 +10,8 @@ this document only says how they are shown and played.
 - **Scaling:** 75 % to 150 % (840 x 510 to 1680 x 1020) through the `nih_plug_vizia`
   scale factor. Fixed aspect ratio, no free resizing: a step grid does not reflow.
 - **Minimum hit target:** a step cell is at least 30 px at 100 % (~23 px at 75 %).
+- **Minimum text size:** 12 px at 100 % (9 px at 75 %), contrast 4.5:1 or more (3:1 for the
+  scribbled X / II marks, which are shapes). Checked at 75 % on a Retina screen.
 
 ## Layout: one row per voice
 
@@ -135,7 +137,7 @@ panel, since the worn print eats a little contrast.
 | Recess | `#221f1d` | 16th cells, knob caps, fader body |
 | 8th / beat cell | `#342d28` / `#4a3f37` | step grid tints |
 | Line | `#3a3633` | cell frames, knob tracks, rack frame |
-| Edge | `#5a534c` | pattern buttons, FX ring when off |
+| Edge | `#5a534c` | FX ring when off |
 | Ink | `#d8d0c4` | main text, choke glyph (11.9:1) |
 | Ink dim | `#a39a8e` | captions, readouts, fader metal (6.6:1) |
 | Ink off | `#8a8176` | switched-off states, beat ruler (4.8:1) |
@@ -143,6 +145,7 @@ panel, since the worn print eats a little contrast.
 | Chalk / tape | `#e2dccf` / `#b9a47e` | 0 dB marks on the faders |
 | Orange | `#ff6a1a` | title, sections, values, hits (6.4:1) |
 | Red | `#e8321e` | accent and choke LEDs |
+| Pattern LEDs | `#ff6a1a` / `#f2b72c` / `#6fcf3f` / `#38b4d8` | keys A / B / C / D: dimmed (30 %) when idle, full with a halo when active |
 
 ## Wear and rust zones
 

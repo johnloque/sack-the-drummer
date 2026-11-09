@@ -48,7 +48,7 @@
     voices (+ bipolar Pitch, Grab on Hi-Hat, Crash, Ride).
   - [x] G4 - Custom horizontal Level fader (worn rail and cap) and FX on Out toggle, one voice then all.
   - [x] G5 - Global rack knobs.
-  - [ ] G6 - Theme: palette, fonts, screen-print labels; legibility check at 75 % scale.
+  - [x] G6 - Theme: palette, fonts, screen-print labels; legibility check at 75 % scale.
   - [ ] G7 - Background and rust textures (@1x / @2x), 75 - 150 % scaling.
   - [ ] G8 - Polish: playhead LED afterglow, hover readouts, final checks in Ableton.
 

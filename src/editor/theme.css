@@ -11,7 +11,7 @@
  *   #342d28  8th cell   grid, the "and"
  *   #4a3f37  beat cell  grid, on the beat
  *   #3a3633  line       cell frames, knob tracks, rack frame
- *   #5a534c  edge       pattern buttons, FX ring when off
+ *   #5a534c  edge       FX ring when off
  *   #d8d0c4  ink        main text, choke glyph (11.9:1)
  *   #a39a8e  ink dim    captions, readouts, fader metal (6.6:1)
  *   #8a8176  ink off    switched-off states, beat ruler (4.8:1)
@@ -20,6 +20,8 @@
  *   #b9a47e  tape       0 dB tape marks
  *   #ff6a1a  orange     title, sections, values, hit LEDs (6.4:1); #ff6a1a59 for a dipping bulb
  *   #e8321e  red        accent and choke LEDs
+ *   #ff6a1a / #f2b72c / #6fcf3f / #38b4d8   pattern A / B / C / D LEDs (orange, amber, green,
+ *                                           cyan)
  */
 
 #root {
@@ -53,24 +55,45 @@
   child-top: 1s;
   child-bottom: 1s;
 }
+/* The pattern keys are step pads (pad.rs), one LED colour each: dimmed under the rubber when
+ * the pattern is idle, full and framed with the hover's halo when it is active. The letter is
+ * worn print (worn.rs): its specks are the key's face showing through, lit on the active key.
+ * Ink on the tinted idle keys: 4.6:1 or more. */
 .pattern-button {
   width: 30px;
   height: 30px;
   child-space: 1s;
-  border-color: #5a534c;
+  background-color: #342d28;
+  border-color: #3a3633;
   border-width: 1px;
-  color: #a39a8e;
+  outline-color: transparent;
+  selection-color: #a39a8e;
+  color: #d8d0c4;
 }
-.pattern-button:hover {
-  border-color: #ff6a1a;
+.pattern-button > .worn {
+  font-size: 15;
+  outline-color: #342d28;
 }
+.pattern-a { caret-color: #ff6a1a4d; }
+.pattern-b { caret-color: #f2b72c4d; }
+.pattern-c { caret-color: #6fcf3f4d; }
+.pattern-d { caret-color: #38b4d84d; }
+.pattern-a:hover { border-color: #ff6a1a; outline-color: #ff6a1a; border-width: 2px; }
+.pattern-b:hover { border-color: #f2b72c; outline-color: #f2b72c; border-width: 2px; }
+.pattern-c:hover { border-color: #6fcf3f; outline-color: #6fcf3f; border-width: 2px; }
+.pattern-d:hover { border-color: #38b4d8; outline-color: #38b4d8; border-width: 2px; }
 .pattern-button.active {
-  background-color: #ff6a1a;
-  border-color: #ff6a1a;
+  border-width: 2px;
   color: #161514;
-  /* Lit like an LED (the knobs, faders and orange captions draw their own halo, glow.rs). */
-  box-shadow: 0px 0px 10px 1px #ff6a1a73;
 }
+.pattern-a.active { caret-color: #ff6a1a; border-color: #ff6a1a; outline-color: #ff6a1a; }
+.pattern-b.active { caret-color: #f2b72c; border-color: #f2b72c; outline-color: #f2b72c; }
+.pattern-c.active { caret-color: #6fcf3f; border-color: #6fcf3f; outline-color: #6fcf3f; }
+.pattern-d.active { caret-color: #38b4d8; border-color: #38b4d8; outline-color: #38b4d8; }
+.pattern-a.active > .worn { outline-color: #c2581e; }
+.pattern-b.active > .worn { outline-color: #b98e2b; }
+.pattern-c.active > .worn { outline-color: #5d9e38; }
+.pattern-d.active > .worn { outline-color: #378ca3; }
 #transport {
   width: 110px;
   height: 30px;
@@ -134,7 +157,7 @@ fx-toggle:hover fx-symbol {
 fx-toggle label {
   width: auto;
   height: 20px;
-  font-size: 11;
+  font-size: 12;
   color: #8a8176;
   child-top: 1s;
   child-bottom: 1s;
@@ -180,7 +203,7 @@ fx-toggle.on.dim label {
 }
 .ruler-mark {
   height: 14px;
-  font-size: 11;
+  font-size: 12;
   color: #8a8176;
   child-left: 1s;
   child-right: 1s;
@@ -358,7 +381,7 @@ fader {
 .fader-readout > label {
   width: 130px;
   height: 13px;
-  font-size: 11;
+  font-size: 12;
   color: #a39a8e;
   child-left: 1s;
   child-right: 1s;
@@ -381,7 +404,8 @@ fader-face {
 
 /* Worn print (worn.rs): the specks and scratches are the panel showing through. */
 .worn {
-  caret-color: #161514;
+  caret-color: transparent;
+  outline-color: #161514;
 }
 /* Knob captions: lowercase sci-fi print (knob.rs lowercases them), a size up from the other
  * labels for the lower x-height. Their values stay on the LCD font below. */

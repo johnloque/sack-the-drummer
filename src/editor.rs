@@ -263,8 +263,10 @@ fn header(cx: &mut Context) {
         HStack::new(cx, |cx| {
             WornLabel::new(cx, "PATTERN").class("caption");
             for (pattern, name) in PATTERN_NAMES.into_iter().enumerate() {
-                Label::new(cx, name)
+                // The keys' wear is drawn from a row of its own, after the accents.
+                StepPad::with_label(cx, NUM_VOICES + 1, pattern, name)
                     .class("pattern-button")
+                    .class(["pattern-a", "pattern-b", "pattern-c", "pattern-d"][pattern])
                     .toggle_class("active", is_active_pattern(pattern))
                     .on_press_down(move |cx| cx.emit(GridEvent::SelectPattern(pattern)));
             }
