@@ -139,10 +139,10 @@ panel, since the worn print eats a little contrast.
 | Ink | `#d8d0c4` | main text, choke glyph (11.9:1) |
 | Ink dim | `#a39a8e` | captions, readouts, fader metal (6.6:1) |
 | Ink off | `#8a8176` | switched-off states, beat ruler (4.8:1) |
-| Playhead | `#f4e9d8` | frame around the playing column |
+| Playhead | `#cfc5b5` | frame around the playing column (halo `#8a8176`) |
 | Chalk / tape | `#e2dccf` / `#b9a47e` | 0 dB marks on the faders |
 | Orange | `#ff6a1a` | title, sections, values, hits (6.4:1) |
-| Red | `#e8321e` | accents, choke frames |
+| Red | `#e8321e` | accent and choke LEDs |
 
 ## Wear and rust zones
 
@@ -152,7 +152,8 @@ panel, since the worn print eats a little contrast.
 | Global rack background, between groups | medium | carries no information |
 | Knob caps | light patina | the pointer stays sharp |
 | Level faders: rail and cap | medium (scratched rail, worn cap edges) | they are touched constantly; the cap's centre line stays sharp; the 0 dB mark is hand-made (chalk stroke or tape strip, leaning, ends cut askew), unique to each voice |
-| **Step cells, LEDs, playhead** | **never** | critical while playing |
+| Step pads | light (dust, scratches, finger grease, fingerprints; uneven cut, slight twist), the beat pads most polished, the 16ths dustiest | rubber keys in wells, seen from above; the LED glows through the rubber, muted |
+| **Step glyphs, LED state, playhead frame** | **never** | critical while playing |
 | **Value readouts (dB, %, st, Hz)** | **never** | must read at 75 % scale |
 | Voice labels | chipped screen-print, contrast >= 4.5:1 | legibility |
 

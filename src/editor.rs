@@ -17,12 +17,14 @@ mod fx_toggle;
 mod gesture;
 mod glow;
 mod knob;
+mod pad;
 mod wear;
 mod worn;
 
 use fader::Fader;
 use fx_toggle::FxToggle;
 use knob::Knob;
+use pad::{Mark, StepPad};
 use worn::WornLabel;
 
 use crate::params::SackParams;
@@ -297,7 +299,7 @@ fn accent_row(cx: &mut Context) {
             .class("ruler");
             HStack::new(cx, |cx| {
                 for step in 0..NUM_STEPS {
-                    step_cell(Element::new(cx), step)
+                    step_cell(StepPad::new(cx, NUM_VOICES, step), step)
                         .class("accent")
                         .toggle_class("on", is_accent(step))
                         .on_press_down(move |cx| cx.emit(GridEvent::ToggleAccent(step)));
@@ -310,18 +312,18 @@ fn accent_row(cx: &mut Context) {
     .class("accent-row");
 }
 
-/// The step grid of one voice: hit = solid block, choke = hollow with a cross, roll = solid with
-/// a double bar (shapes, not only colours).
+/// The step grid of one voice: hit = lit pad, choke = dimmer red pad with a scribbled cross,
+/// roll = lit pad with a scribbled double bar (shapes, not only colours).
 fn step_grid(cx: &mut Context, voice: usize) {
     HStack::new(cx, |cx| {
         for step in 0..NUM_STEPS {
             let state = step_state(voice, step);
-            let glyph = state.map(|step| match step {
-                Step::Choke => String::from("X"),
-                Step::Roll => String::from("II"),
-                Step::Off | Step::Hit => String::new(),
+            let mark = state.map(|step| match step {
+                Step::Choke => Mark::Cross,
+                Step::Roll => Mark::Bars,
+                Step::Off | Step::Hit => Mark::None,
             });
-            step_cell(Label::new(cx, glyph), step)
+            step_cell(StepPad::with_mark(cx, voice, step, mark), step)
                 .class("step")
                 .toggle_class("hit", state.map(|&s| s == Step::Hit))
                 .toggle_class("choke", state.map(|&s| s == Step::Choke))

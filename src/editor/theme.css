@@ -15,11 +15,11 @@
  *   #d8d0c4  ink        main text, choke glyph (11.9:1)
  *   #a39a8e  ink dim    captions, readouts, fader metal (6.6:1)
  *   #8a8176  ink off    switched-off states, beat ruler (4.8:1)
- *   #f4e9d8  playhead   frame around the playing column
+ *   #cfc5b5  playhead   frame around the playing column (#8a8176 halo)
  *   #e2dccf  chalk      0 dB chalk marks
  *   #b9a47e  tape       0 dB tape marks
- *   #ff6a1a  orange     title, sections, values, hits (6.4:1); #ff6a1a59 for a dipping bulb
- *   #e8321e  red        accents, choke frames
+ *   #ff6a1a  orange     title, sections, values, hit LEDs (6.4:1); #ff6a1a59 for a dipping bulb
+ *   #e8321e  red        accent and choke LEDs
  */
 
 #root {
@@ -153,8 +153,10 @@ fx-toggle.on.dim label {
   bottom: 1s;
 }
 /* ---- Step grid (G2) ----
- * 16 cells of 30 px, 4 px apart, 10 px before each beat: 558 px. Empty cells are coloured by
- * subdivision, brightest on the quarter notes, then the 8ths, darkest on the 16ths.
+ * 16 cells of 30 px, 4 px apart, 10 px before each beat: 558 px. Each cell is a worn rubber
+ * pad in a well (pad.rs), its rubber tinted by subdivision, brightest on the quarter notes,
+ * then the 8ths, darkest on the 16ths. The LED under it is `caret-color`, its alpha the
+ * brightness; the rubber mutes it.
  */
 
 .grid {
@@ -195,11 +197,14 @@ fx-toggle.on.dim label {
   background-color: #221f1d;
   border-color: #3a3633;
   border-width: 1px;
+  caret-color: transparent;
+  /* Dust and scratches. */
+  selection-color: #a39a8e;
+  /* The frame's halo, for hover and the playhead. */
+  outline-color: transparent;
 }
 .step {
   height: 36px;
-  child-space: 1s;
-  font-size: 14;
 }
 .accent {
   height: 20px;
@@ -219,26 +224,32 @@ fx-toggle.on.dim label {
 .accent:hover,
 .step:hover {
   border-color: #ff6a1a;
+  border-width: 2px;
+  outline-color: #ff6a1a;
 }
 .step.hit,
 .step.roll {
-  background-color: #ff6a1a;
+  caret-color: #ff6a1a;
 }
 .step.roll {
   color: #161514;
 }
+/* A choke is a dimmer red LED. The marks are marker ink: dark on the roll, a paint pen on the
+ * choke. */
 .step.choke {
-  border-color: #e8321e;
+  caret-color: #e8321eb3;
   color: #d8d0c4;
 }
 .accent.on {
-  background-color: #e8321e;
+  caret-color: #e8321e;
 }
-/* Playhead: a light frame around the playing column. */
+/* Playhead: a thin light frame around the playing column, its halo dimmer than the hover's
+ * (glow.rs sets the halo's alpha, so it is dimmed by its colour). */
 .step.playing,
 .accent.playing {
-  border-color: #f4e9d8;
-  border-width: 2px;
+  border-color: #cfc5b5;
+  border-width: 1px;
+  outline-color: #8a8176;
 }
 
 .placeholder {
@@ -394,8 +405,7 @@ knob.master .knob-caption > .worn {
   font-weight: regular;
 }
 .voice-label,
-label.voice-name,
-.step {
+label.voice-name {
   font-weight: semi-bold;
 }
 /* Readouts: a small LCD. */
