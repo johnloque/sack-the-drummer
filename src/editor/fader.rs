@@ -16,6 +16,7 @@ use nih_plug_vizia::widgets::util::ModifiersExt;
 use std::f32::consts::{FRAC_PI_2, PI};
 
 use super::gesture::{self, Drag};
+use super::glow;
 use super::wear::{self, Wear};
 
 /// Width of the cap, in logical pixels. The cap travels between the ends of the face, so the
@@ -186,6 +187,13 @@ impl View for FaderFace {
             rail_path.line_to(edge_x(i), bottom + edges.signed() * 0.6 * scale);
         }
         rail_path.close();
+        // The fill is lit like an LED: its halo goes under the rail.
+        if cap_x - left > 0.5 {
+            let mut lit = vg::Path::new();
+            lit.move_to(left, center_y);
+            lit.line_to(cap_x, center_y);
+            glow::stroke(canvas, &lit, accent, rail_height);
+        }
         canvas.fill_path(&rail_path, &vg::Paint::color(rail));
         if cap_x - left > 0.5 {
             canvas.save();

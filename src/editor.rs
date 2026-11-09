@@ -15,6 +15,7 @@ mod fader;
 mod fonts;
 mod fx_toggle;
 mod gesture;
+mod glow;
 mod knob;
 mod wear;
 mod worn;
@@ -256,7 +257,7 @@ pub(crate) fn create(
 
 fn header(cx: &mut Context) {
     HStack::new(cx, |cx| {
-        WornLabel::new(cx, "SACK THE DRUMMER").id("title");
+        WornLabel::glowing(cx, "SACK THE DRUMMER").id("title");
         HStack::new(cx, |cx| {
             WornLabel::new(cx, "PATTERN").class("caption");
             for (pattern, name) in PATTERN_NAMES.into_iter().enumerate() {
@@ -382,7 +383,7 @@ fn global_rack(cx: &mut Context) {
     HStack::new(cx, |cx| {
         for (name, knobs) in groups {
             VStack::new(cx, |cx| {
-                WornLabel::new(cx, name).class("caption");
+                WornLabel::glowing(cx, name).class("caption");
                 HStack::new(cx, |cx| {
                     for (i, &(label, map)) in knobs.iter().enumerate() {
                         Knob::new(cx, Data::params, map, label)
@@ -395,7 +396,7 @@ fn global_rack(cx: &mut Context) {
             .class("rack-group");
         }
         VStack::new(cx, |cx| {
-            WornLabel::new(cx, out_name).class("caption");
+            WornLabel::glowing(cx, out_name).class("caption");
             for &(label, map) in out_knobs {
                 Knob::new(cx, Data::params, map, label).class("master");
             }

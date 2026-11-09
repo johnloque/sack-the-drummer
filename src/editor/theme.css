@@ -2,6 +2,26 @@
  * for the title and section names, Electrolize for the knob captions, Rajdhani for the knob
  * values, Share Tech Mono for the other readouts and the transport. */
 
+/* Palette (G6). No CSS variables in this vizia, so each colour is repeated: change it
+ * everywhere at once. Text contrasts are against the panel; aim for 4.5:1 or more, the print
+ * wear eats a little of it.
+ *
+ *   #161514  panel      background metal; worn-print specks; text on orange
+ *   #221f1d  recess     16th cells, knob caps, fader body
+ *   #342d28  8th cell   grid, the "and"
+ *   #4a3f37  beat cell  grid, on the beat
+ *   #3a3633  line       cell frames, knob tracks, rack frame
+ *   #5a534c  edge       pattern buttons, FX ring when off
+ *   #d8d0c4  ink        main text, choke glyph (11.9:1)
+ *   #a39a8e  ink dim    captions, readouts, fader metal (6.6:1)
+ *   #8a8176  ink off    switched-off states, beat ruler (4.8:1)
+ *   #f4e9d8  playhead   frame around the playing column
+ *   #e2dccf  chalk      0 dB chalk marks
+ *   #b9a47e  tape       0 dB tape marks
+ *   #ff6a1a  orange     title, sections, values, hits (6.4:1); #ff6a1a59 for a dipping bulb
+ *   #e8321e  red        accents, choke frames
+ */
+
 #root {
   background-color: #161514;
   color: #d8d0c4;
@@ -37,7 +57,7 @@
   width: 30px;
   height: 30px;
   child-space: 1s;
-  border-color: #4a4540;
+  border-color: #5a534c;
   border-width: 1px;
   color: #a39a8e;
 }
@@ -48,6 +68,8 @@
   background-color: #ff6a1a;
   border-color: #ff6a1a;
   color: #161514;
+  /* Lit like an LED (the knobs, faders and orange captions draw their own halo, glow.rs). */
+  box-shadow: 0px 0px 10px 1px #ff6a1a73;
 }
 #transport {
   width: 110px;
@@ -113,7 +135,7 @@ fx-toggle label {
   width: auto;
   height: 20px;
   font-size: 11;
-  color: #6a635b;
+  color: #8a8176;
   child-top: 1s;
   child-bottom: 1s;
 }
@@ -157,7 +179,7 @@ fx-toggle.on.dim label {
 .ruler-mark {
   height: 14px;
   font-size: 11;
-  color: #6a635b;
+  color: #8a8176;
   child-left: 1s;
   child-right: 1s;
   pointer-events: none;
@@ -207,7 +229,7 @@ fx-toggle.on.dim label {
 }
 .step.choke {
   border-color: #e8321e;
-  color: #e8321e;
+  color: #d8d0c4;
 }
 .accent.on {
   background-color: #e8321e;
@@ -222,7 +244,7 @@ fx-toggle.on.dim label {
 .placeholder {
   border-color: #3a3633;
   border-width: 1px;
-  color: #6a635b;
+  color: #8a8176;
   child-space: 1s;
 }
 
@@ -270,7 +292,7 @@ knob-face {
   top: 5px;
   left: 1s;
   right: 1s;
-  background-color: #2b2724;
+  background-color: #221f1d;
   border-color: #3a3633;
   color: #ff6a1a;
 }
@@ -335,13 +357,13 @@ fader {
 fader-face {
   width: 130px;
   height: 26px;
-  background-color: #2b2724;
+  background-color: #221f1d;
   border-color: #3a3633;
   color: #ff6a1a;
   /* 0 dB mark: chalk or aged tape (see UnityMark in fader.rs). */
   outline-color: #e2dccf;
   caret-color: #b9a47e;
-  selection-color: #9a9188;
+  selection-color: #a39a8e;
 }
 
 /* ---- Typography roles (G6) ---- */

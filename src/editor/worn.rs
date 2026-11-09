@@ -16,17 +16,31 @@ const BLEED_ALPHA: f32 = 0.16;
 const SPECK_AREA: f32 = 30.0;
 /// The font size the wear is sized for: bigger print, bigger chips.
 const BASE_FONT_SIZE: f32 = 11.0;
+/// The LED halo of a glowing label: rings of faint copies around the print, (copies, radius in
+/// logical px of an 11 px print, alpha of each copy), outermost first.
+const HALO: [(usize, f32, f32); 2] = [(12, 2.2, 0.035), (8, 1.0, 0.07)];
 
 pub struct WornLabel {
     seed: u32,
     /// The label itself, to read its font size when drawing.
     entity: Entity,
+    glow: bool,
 }
 
 impl WornLabel {
     /// Styled like a vizia `Label` (same element), plus the `worn` class.
     pub fn new<'a>(cx: &'a mut Context, text: &str) -> Handle<'a, Self> {
-        let handle = Self { seed: wear::seed(text), entity: Entity::null() }.build(cx, |_| {});
+        Self::build_label(cx, text, false)
+    }
+
+    /// A label lit like an LED: its ink colour spills around it as a soft halo.
+    pub fn glowing<'a>(cx: &'a mut Context, text: &str) -> Handle<'a, Self> {
+        Self::build_label(cx, text, true)
+    }
+
+    fn build_label<'a>(cx: &'a mut Context, text: &str, glow: bool) -> Handle<'a, Self> {
+        let label = Self { seed: wear::seed(text), entity: Entity::null(), glow };
+        let handle = label.build(cx, |_| {});
         let entity = handle.entity();
         handle.modify(|label| label.entity = entity).text(&text.to_owned()).class("worn")
     }
@@ -46,13 +60,27 @@ impl View for WornLabel {
         // Chip sizes, in physical px per logical px of an 11 px print.
         let chip = cx.font_size(self.entity) / BASE_FONT_SIZE;
 
-        canvas.save();
-        canvas.set_global_alpha(BLEED_ALPHA);
-        for (dx, dy) in BLEED {
+        // A faint copy of the print, `dx` / `dy` physical px away.
+        let copy = |cx: &mut DrawContext, canvas: &mut Canvas, dx: f32, dy: f32| {
             canvas.save();
-            canvas.translate(dx * scale, dy * scale);
+            canvas.translate(dx, dy);
             cx.draw_text_and_selection(canvas);
             canvas.restore();
+        };
+
+        canvas.save();
+        if self.glow {
+            for (copies, radius, alpha) in HALO {
+                canvas.set_global_alpha(alpha);
+                for i in 0..copies {
+                    let (sin, cos) = (i as f32 / copies as f32 * std::f32::consts::TAU).sin_cos();
+                    copy(cx, canvas, cos * radius * chip, sin * radius * chip);
+                }
+            }
+        }
+        canvas.set_global_alpha(BLEED_ALPHA);
+        for (dx, dy) in BLEED {
+            copy(cx, canvas, dx * scale, dy * scale);
         }
         canvas.restore();
         cx.draw_text_and_selection(canvas);

@@ -13,6 +13,7 @@ use nih_plug_vizia::widgets::util::ModifiersExt;
 use std::f32::consts::PI;
 
 use super::gesture::{self, Drag};
+use super::glow;
 use super::worn::WornLabel;
 
 /// The knob sweeps 270°, from 7:30 to 4:30. femtovg angles start at 3 o'clock and grow
@@ -67,7 +68,8 @@ impl Knob {
                 // The children never take the mouse: hovering them would steal the knob's
                 // enter / leave events.
                 ZStack::new(cx, |cx| {
-                    WornLabel::new(cx, &caption.to_lowercase()).display(Knob::show_value.map(|shown| !shown));
+                    WornLabel::new(cx, &caption.to_lowercase())
+                        .display(Knob::show_value.map(|shown| !shown));
                     Label::new(cx, value_text).class("knob-value").display(Knob::show_value);
                 })
                 .class("knob-caption")
@@ -164,9 +166,13 @@ impl View for KnobFace {
         let accent: vg::Color = cx.font_color().into();
         let cap: vg::Color = cx.background_color().into();
 
-        let stroke_arc = |canvas: &mut Canvas, from: f32, to: f32, color: vg::Color| {
+        let arc = |from: f32, to: f32| {
             let mut path = vg::Path::new();
             path.arc(center_x, center_y, radius, from, to, vg::Solidity::Hole);
+            path
+        };
+        let stroke_arc = |canvas: &mut Canvas, from: f32, to: f32, color: vg::Color| {
+            let path = arc(from, to);
             let mut paint = vg::Paint::color(color);
             paint.set_line_width(arc_width);
             canvas.stroke_path(&path, &paint);
@@ -177,6 +183,8 @@ impl View for KnobFace {
         let angle = START_ANGLE + self.value * SWEEP;
         let origin = if self.bipolar { START_ANGLE + SWEEP / 2.0 } else { START_ANGLE };
         if (angle - origin).abs() > 0.01 {
+            // Lit like an LED: its halo first, then the crisp arc.
+            glow::stroke(canvas, &arc(origin.min(angle), origin.max(angle)), accent, arc_width);
             stroke_arc(canvas, origin.min(angle), origin.max(angle), accent);
         }
 

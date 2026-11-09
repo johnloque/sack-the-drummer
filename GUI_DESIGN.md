@@ -105,7 +105,7 @@ OUT fills the space left on the right, its knob centred and the biggest of the p
   | 3, 7, 11, 15 | 8th note (the "and") | medium (`#342d28`) |
   | 2, 4, 6, 8, 10, 12, 14, 16 | 16th notes | darkest (`#221f1d`) |
 
-  Programmed steps cover this colour (solid orange hit / roll, red choke frame), so the
+  Programmed steps cover this colour (solid orange hit / roll, red choke frame with a light cross), so the
   three tints stay dark and never compete with them.
 - **Playhead**: highlights the current step column, hidden when the transport stops.
 - Step states are told apart **by shape, not only colour** (orange and red are close
@@ -122,6 +122,27 @@ with what is heard.
 - MIDI notes C1 - D#1 also switch the active pattern (for arrangement and live
   switching). The GUI follows them: while a clip sends pattern notes, the next note
   overrides a pattern picked by hand, as on the hardware.
+
+## Palette
+
+Warm dark metal, one orange, one red. Every colour has a role; the stylesheet
+(`src/editor/theme.css`) lists them at the top. Text stays at 4.5:1 or more against the
+panel, since the worn print eats a little contrast.
+
+| Role | Colour | Used for |
+|---|---|---|
+| Panel | `#161514` | background metal, worn-print specks, text on orange |
+| Recess | `#221f1d` | 16th cells, knob caps, fader body |
+| 8th / beat cell | `#342d28` / `#4a3f37` | step grid tints |
+| Line | `#3a3633` | cell frames, knob tracks, rack frame |
+| Edge | `#5a534c` | pattern buttons, FX ring when off |
+| Ink | `#d8d0c4` | main text, choke glyph (11.9:1) |
+| Ink dim | `#a39a8e` | captions, readouts, fader metal (6.6:1) |
+| Ink off | `#8a8176` | switched-off states, beat ruler (4.8:1) |
+| Playhead | `#f4e9d8` | frame around the playing column |
+| Chalk / tape | `#e2dccf` / `#b9a47e` | 0 dB marks on the faders |
+| Orange | `#ff6a1a` | title, sections, values, hits (6.4:1) |
+| Red | `#e8321e` | accents, choke frames |
 
 ## Wear and rust zones
 
