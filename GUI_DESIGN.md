@@ -8,7 +8,12 @@ this document only says how they are shown and played.
 
 - **Base size:** 1120 x 680 logical pixels.
 - **Scaling:** 75 % to 150 % (840 x 510 to 1680 x 1020) through the `nih_plug_vizia`
-  scale factor. Fixed aspect ratio, no free resizing: a step grid does not reflow.
+  scale factor. Fixed aspect ratio, no free resizing: a step grid does not reflow. The
+  host cannot resize a nih-plug VST3 from the window edges, and the pinned baseview never
+  reports a resize of an open window on macOS (vizia would keep drawing at the old scale), so
+  the scale is picked with four keys in the header, between the pattern keys and the transport (75 / 100 / 125 / 150) and
+  applies the next time the window opens; REOPEN shows until then. The scale is saved with
+  the project.
 - **Minimum hit target:** a step cell is at least 30 px at 100 % (~23 px at 75 %).
 - **Minimum text size:** 12 px at 100 % (9 px at 75 %), contrast 4.5:1 or more (3:1 for the
   scribbled X / II marks, which are shapes). Checked at 75 % on a Retina screen.
@@ -162,8 +167,10 @@ panel, since the worn print eats a little contrast.
 
 ## Assets
 
-Everything interactive is drawn procedurally (femtovg canvas), so it stays sharp from
-75 % to 150 % with no filmstrips; only static decoration is bitmap.
+Everything is drawn procedurally (femtovg canvas), so it stays sharp from 75 % to 150 % on
+any screen with no filmstrips and no image files. The static textures (metal, rust) are
+costly to draw, so they are rendered once into an offscreen image at the window's physical
+size, redrawn only when that size changes; each frame just lays the image down.
 
 | Element | Source |
 |---|---|
@@ -171,9 +178,10 @@ Everything interactive is drawn procedurally (femtovg canvas), so it stays sharp
 | Level faders | procedural, plus the wear overlay on rail and cap |
 | Step cells (4 states + accent), playhead | procedural LEDs with glow |
 | A-D buttons, FX on Out toggles | procedural, TR-707 style |
-| Dirty metal background panel | PNG @1x and @2x |
-| Rust / grime overlay | PNG with alpha, only in the zones allowed above |
-| 4th-slot artefacts (Kick, Snare, High Tom, Low Tom, Tambourine) | 5 PNGs with alpha, @1x and @2x |
+| Dirty metal background panel | procedural, cached: brushed lines + value-noise mottling |
+| Rust / grime overlay | procedural, cached: noise thresholded by a zone mask, only in the zones allowed above |
+| 4th-slot artefacts (Kick, Snare, High Tom, Low Tom, Tambourine) | procedural |
+| GUI scale keys | procedural, in the header before the transport |
 | Font | embedded TTF, industrial stencil / DIN style (check the licence) |
 
 ## Control behaviour

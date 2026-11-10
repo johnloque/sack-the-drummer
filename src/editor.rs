@@ -5,6 +5,7 @@
 //! Parameter widgets never write the parameters themselves: they emit `ParamEvent`s, which
 //! nih-plug forwards to the host as begin / set / end gestures (so drags record automation).
 
+use nih_plug::params::persist::PersistentField;
 use nih_plug::prelude::*;
 use nih_plug_vizia::vizia::prelude::*;
 use nih_plug_vizia::{create_vizia_editor, ViziaState, ViziaTheming};
@@ -35,11 +36,16 @@ use crate::NUM_VOICES;
 pub const WINDOW_WIDTH: u32 = 1120;
 pub const WINDOW_HEIGHT: u32 = 680;
 
+/// The GUI scales on offer, and their keys.
+const SCALES: [(f64, &str); 4] = [(0.75, "75"), (1.0, "100"), (1.25, "125"), (1.5, "150")];
+
 #[derive(Lens)]
 struct Data {
     params: Arc<SackParams>,
     /// Pattern step playing, -1 when stopped. Written by the audio thread.
     playhead: Arc<AtomicI8>,
+    /// Holds the GUI scale, saved with the project.
+    editor_state: Arc<ViziaState>,
 }
 
 // The sequencer widgets bind lenses that read the atomics directly. The baseview backend
@@ -64,11 +70,30 @@ fn playhead() -> impl Lens<Target = i8> {
     Data::playhead.map(|p| p.load(Ordering::Relaxed))
 }
 
+/// The GUI scale the window will open at next time.
+fn stored_scale() -> impl Lens<Target = f64> {
+    Data::editor_state.map(|state| state.user_scale_factor())
+}
+
+/// Sets the scale the window opens at. The pinned baseview never reports a resize of an open
+/// window on macOS, so vizia would keep drawing at the old scale in a smaller view: the scale
+/// only takes effect when the window is opened again. `set` is how nih-plug restores the state
+/// from a project; it only copies the scale.
+fn store_scale(state: &Arc<ViziaState>, scale: f64) {
+    // A fresh state has no other owner, so unwrapping its `Arc` always succeeds.
+    let new_state = ViziaState::new_with_default_scale_factor(default_size, scale);
+    if let Ok(new_state) = Arc::try_unwrap(new_state) {
+        state.set(new_state);
+    }
+}
+
 enum GridEvent {
     /// A click on a step: off -> hit -> choke / roll -> off.
     CycleStep { voice: usize, step: usize },
     ToggleAccent(usize),
     SelectPattern(usize),
+    /// A click on a scale key: the window opens at that scale next time.
+    SelectScale(f64),
 }
 
 impl Model for Data {
@@ -81,6 +106,7 @@ impl Model for Data {
                 GridEvent::CycleStep { voice, step } => bank.cycle_step(pattern, voice, step),
                 GridEvent::ToggleAccent(step) => bank.toggle_accent(pattern, step),
                 GridEvent::SelectPattern(pattern) => bank.set_active_pattern(pattern),
+                GridEvent::SelectScale(scale) => store_scale(&self.editor_state, scale),
             }
         });
     }
@@ -223,8 +249,12 @@ fn rack_groups() -> [(&'static str, &'static [KnobSpec]); 5] {
     ]
 }
 
+fn default_size() -> (u32, u32) {
+    (WINDOW_WIDTH, WINDOW_HEIGHT)
+}
+
 pub(crate) fn default_state() -> Arc<ViziaState> {
-    ViziaState::new(|| (WINDOW_WIDTH, WINDOW_HEIGHT))
+    ViziaState::new(default_size)
 }
 
 pub(crate) fn create(
@@ -232,21 +262,24 @@ pub(crate) fn create(
     playhead: Arc<AtomicI8>,
     editor_state: Arc<ViziaState>,
 ) -> Option<Box<dyn Editor>> {
-    create_vizia_editor(editor_state, ViziaTheming::Custom, move |cx, _| {
+    create_vizia_editor(editor_state.clone(), ViziaTheming::Custom, move |cx, _| {
         fonts::register(cx);
 
         if let Err(err) = cx.add_stylesheet(include_style!("src/editor/theme.css")) {
             nih_error!("Failed to load stylesheet: {err:?}")
         }
 
+        // This closure runs each time the window opens, at the scale stored then.
+        let open_scale = editor_state.user_scale_factor();
         Data {
             params: params.clone(),
             playhead: playhead.clone(),
+            editor_state: editor_state.clone(),
         }
         .build(cx);
 
         VStack::new(cx, |cx| {
-            header(cx);
+            header(cx, open_scale);
             accent_row(cx);
             for (voice, row) in voice_rows().into_iter().enumerate() {
                 voice_row(cx, voice, row);
@@ -257,7 +290,7 @@ pub(crate) fn create(
     })
 }
 
-fn header(cx: &mut Context) {
+fn header(cx: &mut Context, open_scale: f64) {
     HStack::new(cx, |cx| {
         WornLabel::glowing(cx, "SACK THE DRUMMER").id("title");
         HStack::new(cx, |cx| {
@@ -272,6 +305,7 @@ fn header(cx: &mut Context) {
             }
         })
         .id("pattern-selector");
+        scale_selector(cx, open_scale);
         Label::new(
             cx,
             playhead().map(|&step| match step {
@@ -282,6 +316,24 @@ fn header(cx: &mut Context) {
         .id("transport");
     })
     .id("header");
+}
+
+/// The GUI scale keys. The stored scale is lit; while it differs from the scale the window is
+/// open at, a note says the window must be reopened.
+fn scale_selector(cx: &mut Context, open_scale: f64) {
+    HStack::new(cx, |cx| {
+        WornLabel::new(cx, "SCALE").class("caption");
+        for (scale, name) in SCALES {
+            Label::new(cx, name)
+                .class("scale-key")
+                .toggle_class("selected", stored_scale().map(move |&s| s == scale))
+                .on_press_down(move |cx| cx.emit(GridEvent::SelectScale(scale)));
+        }
+        Label::new(cx, "REOPEN")
+            .id("scale-reopen")
+            .toggle_class("pending", stored_scale().map(move |&s| s != open_scale));
+    })
+    .id("scale-selector");
 }
 
 fn accent_row(cx: &mut Context) {
@@ -434,5 +486,17 @@ mod tests {
         let all: HashSet<_> = params.param_map().into_iter().map(|(_, ptr, _)| ptr).collect();
         assert_eq!(unique.len(), 56);
         assert_eq!(unique, all.iter().collect(), "a parameter has no widget");
+    }
+
+    #[test]
+    fn a_stored_scale_sizes_the_next_window() {
+        let state = default_state();
+        assert_eq!(state.scaled_logical_size(), (WINDOW_WIDTH, WINDOW_HEIGHT));
+        for (scale, _) in SCALES {
+            store_scale(&state, scale);
+            assert_eq!(state.user_scale_factor(), scale);
+        }
+        store_scale(&state, 0.75);
+        assert_eq!(state.scaled_logical_size(), (840, 510));
     }
 }

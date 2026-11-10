@@ -36,8 +36,12 @@
 
 /* ---- Header ---- */
 
+/* Side margins: with the root's 8 px, as wide as the gap from the scale keys to PLAY (hidden
+ * REOPEN 48 px + 24 px). */
 #header {
   height: 56px;
+  child-left: 64px;
+  child-right: 64px;
   col-between: 24px;
   child-top: 1s;
   child-bottom: 1s;
@@ -102,6 +106,44 @@
   border-width: 1px;
   color: #a39a8e;
   pointer-events: none;
+}
+
+/* GUI scale keys (G7a): readouts, never worn. The stored scale is lit orange; REOPEN shows
+ * while it differs from the scale the window is open at (hidden, not removed, so the header
+ * does not shift). */
+#scale-selector {
+  width: auto;
+  col-between: 4px;
+  child-top: 1s;
+  child-bottom: 1s;
+}
+.scale-key {
+  width: 30px;
+  height: 22px;
+  child-space: 1s;
+  border-color: #3a3633;
+  border-width: 1px;
+  color: #8a8176;
+}
+.scale-key:hover {
+  color: #d8d0c4;
+}
+.scale-key.selected {
+  border-color: #ff6a1a;
+  color: #ff6a1a;
+}
+#scale-reopen {
+  width: 48px;
+  height: 22px;
+  child-left: 4px;
+  child-top: 1s;
+  child-bottom: 1s;
+  color: #ff6a1a;
+  visibility: hidden;
+  pointer-events: none;
+}
+#scale-reopen.pending {
+  visibility: visible;
 }
 
 /* ---- Accent and voice rows ----
@@ -434,6 +476,8 @@ label.voice-name {
 }
 /* Readouts: a small LCD. */
 #transport,
+.scale-key,
+#scale-reopen,
 .ruler-mark,
 .fader-readout > label {
   font-family: "Share Tech Mono";
