@@ -19,6 +19,7 @@ mod gesture;
 mod glow;
 mod knob;
 mod pad;
+mod panel;
 mod wear;
 mod worn;
 
@@ -26,6 +27,7 @@ use fader::Fader;
 use fx_toggle::FxToggle;
 use knob::Knob;
 use pad::{Mark, StepPad};
+use panel::Panel;
 use worn::WornLabel;
 
 use crate::params::SackParams;
@@ -279,6 +281,8 @@ pub(crate) fn create(
         .build(cx);
 
         VStack::new(cx, |cx| {
+            // First, so everything else is drawn over the metal.
+            Panel::new(cx);
             header(cx, open_scale);
             accent_row(cx);
             for (voice, row) in voice_rows().into_iter().enumerate() {
