@@ -1,6 +1,7 @@
 //! The panel: dark brushed metal behind the whole window. Computed once on the CPU into an image
 //! (fine horizontal streaks, slow mottling, grain), then each frame just lays the image down. It
 //! is computed again only when the window's physical size changes (another GUI scale or screen).
+//! The rust overlay and the frame screws (grime.rs) go over it.
 //!
 //! The image holds one row per physical pixel, so the streaks stay sharp on a HiDPI screen, but
 //! only one texel per `TEXEL` logical px across: the streaks are long and the mottling slow, so
@@ -13,7 +14,8 @@ use nih_plug_vizia::vizia::vg::rgb::RGBA8;
 use std::cell::Cell;
 use std::f32::consts::PI;
 
-use super::wear::Wear;
+use super::grime;
+use super::wear::{Noise, Wear};
 
 /// The panel colour (`#161514`), which every layer brightens or darkens, in 8-bit levels.
 const BASE: [f32; 3] = [22.0, 21.0, 20.0];
@@ -41,13 +43,15 @@ const STREAK_DEPTH: f32 = 5.0;
 const GRAIN: f32 = 1.5;
 
 pub struct Panel {
-    /// The image and the (width, height) in texels it was computed for.
-    image: Cell<Option<(vg::ImageId, usize, usize)>>,
+    /// The metal and the rust overlay (grime.rs), each with the (width, height) in texels it was
+    /// computed for.
+    metal: Cell<Option<(vg::ImageId, usize, usize)>>,
+    rust: Cell<Option<(vg::ImageId, usize, usize)>>,
 }
 
 impl Panel {
     pub fn new(cx: &mut Context) -> Handle<'_, Self> {
-        Self { image: Cell::new(None) }.build(cx, |_| {})
+        Self { metal: Cell::new(None), rust: Cell::new(None) }.build(cx, |_| {})
     }
 }
 
@@ -65,33 +69,53 @@ impl View for Panel {
         let scale = cx.scale_factor();
         let (logical_width, logical_height) = (bounds.w / scale, bounds.h / scale);
         let (width, height) = texture_size(logical_width, bounds.h);
+        let metal = cached(canvas, &self.metal, width, height, || {
+            metal(logical_width, logical_height, width, height)
+        });
+        // One texel per logical px.
+        let (width, height) = (logical_width.round() as usize, logical_height.round() as usize);
+        let rust = cached(canvas, &self.rust, width, height, || {
+            grime::rust(logical_width, logical_height, width, height)
+        });
 
-        let image = match self.image.get() {
-            Some((image, w, h)) if (w, h) == (width, height) => image,
-            stale => {
-                if let Some((image, _, _)) = stale {
-                    canvas.delete_image(image);
+        for image in [metal, rust].into_iter().flatten() {
+            let mut path = vg::Path::new();
+            path.rect(bounds.x, bounds.y, bounds.w, bounds.h);
+            let paint = vg::Paint::image(image, bounds.x, bounds.y, bounds.w, bounds.h, 0.0, 1.0);
+            canvas.fill_path(&path, &paint);
+        }
+        grime::draw_screws(canvas, bounds, scale);
+    }
+}
+
+/// The image in `cache` if it is `width` x `height` texels, else a new one from `pixels`.
+fn cached(
+    canvas: &mut Canvas,
+    cache: &Cell<Option<(vg::ImageId, usize, usize)>>,
+    width: usize,
+    height: usize,
+    pixels: impl FnOnce() -> Vec<RGBA8>,
+) -> Option<vg::ImageId> {
+    match cache.get() {
+        Some((image, w, h)) if (w, h) == (width, height) => Some(image),
+        stale => {
+            if let Some((image, _, _)) = stale {
+                canvas.delete_image(image);
+            }
+            let pixels = pixels();
+            let source = Img::new(&pixels[..], width, height);
+            match canvas.create_image(source, vg::ImageFlags::empty()) {
+                Ok(image) => {
+                    cache.set(Some((image, width, height)));
+                    Some(image)
                 }
-                let pixels = metal(logical_width, logical_height, width, height);
-                let source = Img::new(&pixels[..], width, height);
-                match canvas.create_image(source, vg::ImageFlags::empty()) {
-                    Ok(image) => {
-                        self.image.set(Some((image, width, height)));
-                        image
-                    }
-                    Err(err) => {
-                        nih_plug::nih_error!("Failed to create the panel texture: {err:?}");
-                        self.image.set(None);
-                        return;
-                    }
+                Err(err) => {
+                    nih_plug::nih_error!("Failed to create a panel texture: {err:?}");
+                    cache.set(None);
+                    None
                 }
             }
-        };
-
-        let mut path = vg::Path::new();
-        path.rect(bounds.x, bounds.y, bounds.w, bounds.h);
-        let paint = vg::Paint::image(image, bounds.x, bounds.y, bounds.w, bounds.h, 0.0, 1.0);
-        canvas.fill_path(&path, &paint);
+        }
     }
 }
 
@@ -104,7 +128,7 @@ fn texture_size(logical_width: f32, physical_height: f32) -> (usize, usize) {
 /// The metal, row by row from the top: `width` x `height` opaque pixels covering a panel of
 /// `logical_width` x `logical_height` logical px.
 fn metal(logical_width: f32, logical_height: f32, width: usize, height: usize) -> Vec<RGBA8> {
-    let mottle = Mottle::new(logical_width, logical_height);
+    let mottle = Noise::new(&OCTAVES, 0x0C7A_0000, logical_width, logical_height);
     let rows_per_px = height as f32 / logical_height;
     let mut pixels = Vec::with_capacity(width * height);
     let mut streaks = vec![0.0; width];
@@ -144,51 +168,6 @@ fn row_streaks(wear: &mut Wear, streaks: &mut [f32], logical_width: f32) {
     }
 }
 
-/// Value noise summed over `OCTAVES` (fBm), in [-1, 1]: random values on a square lattice per
-/// octave, blended between the lattice points with a smoothstep so no grid line shows.
-struct Mottle {
-    /// Per octave: lattice points across, and their values, row by row.
-    lattices: Vec<(usize, Vec<f32>)>,
-}
-
-impl Mottle {
-    fn new(logical_width: f32, logical_height: f32) -> Self {
-        let lattices = OCTAVES
-            .iter()
-            .enumerate()
-            .map(|(octave, &(cell, _))| {
-                let across = (logical_width / cell).ceil() as usize + 2;
-                let down = (logical_height / cell).ceil() as usize + 2;
-                let mut wear = Wear::new(0x0C7A_0000 + octave as u32);
-                (across, (0..across * down).map(|_| wear.signed()).collect())
-            })
-            .collect();
-        Self { lattices }
-    }
-
-    fn at(&self, x: f32, y: f32) -> f32 {
-        let total_weight: f32 = OCTAVES.iter().map(|&(_, weight)| weight).sum();
-        let sum: f32 = OCTAVES
-            .iter()
-            .zip(&self.lattices)
-            .map(|(&(cell, weight), (across, values))| {
-                let (fx, fy) = (x / cell, y / cell);
-                let (ix, iy) = (fx as usize, fy as usize);
-                let (tx, ty) = (smoothstep(fx.fract()), smoothstep(fy.fract()));
-                let value = |i: usize, j: usize| values[(iy + j) * across + ix + i];
-                let top = value(0, 0) + (value(1, 0) - value(0, 0)) * tx;
-                let bottom = value(0, 1) + (value(1, 1) - value(0, 1)) * tx;
-                (top + (bottom - top) * ty) * weight
-            })
-            .sum();
-        sum / total_weight
-    }
-}
-
-fn smoothstep(t: f32) -> f32 {
-    t * t * (3.0 - 2.0 * t)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -224,12 +203,4 @@ mod tests {
         }
     }
 
-    #[test]
-    fn the_mottling_stays_in_range() {
-        let mottle = Mottle::new(W, H);
-        for i in 0..2000 {
-            let (x, y) = (i as f32 * 0.557 % W, i as f32 * 0.331 % H);
-            assert!((-1.0..=1.0).contains(&mottle.at(x, y)));
-        }
-    }
 }

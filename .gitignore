@@ -3,3 +3,7 @@
 
 # Reference samples for DSP comparison only (never shipped in the plugin)
 /reference/
+
+# Local notes and tool output (not part of the project)
+/graphify-out/
+/ABOUT_RUST.md

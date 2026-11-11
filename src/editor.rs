@@ -17,6 +17,7 @@ mod fonts;
 mod fx_toggle;
 mod gesture;
 mod glow;
+mod grime;
 mod knob;
 mod pad;
 mod panel;
