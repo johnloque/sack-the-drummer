@@ -158,7 +158,7 @@ panel, since the worn print eats a little contrast.
 |---|---|---|
 | Frame, header corners, screws, logo | heavy | pure decoration |
 | Global rack background, between groups | none | the rust stays on the window edges |
-| Knob caps | light patina | the pointer stays sharp |
+| Knob caps | medium (raised cap with a cast shadow, knurled skirt, domed top; grime at the top's edge, scratches, chipped skirt rim, dust) | the pointer and the value arc stay sharp |
 | Level faders: rail and cap | medium (scratched rail, worn cap edges) | they are touched constantly; the cap's centre line stays sharp; the 0 dB mark is hand-made (chalk stroke or tape strip, leaning, ends cut askew), unique to each voice |
 | Step pads | light (dust, scratches, finger grease, fingerprints; uneven cut, slight twist), the beat pads most polished, the 16ths dustiest | rubber keys in wells, seen from above; the LED glows through the rubber, muted |
 | **Step glyphs, LED state, playhead frame** | **never** | critical while playing |

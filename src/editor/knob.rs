@@ -14,6 +14,7 @@ use std::f32::consts::PI;
 
 use super::gesture::{self, Drag};
 use super::glow;
+use super::wear::{self, Wear};
 use super::worn::WornLabel;
 
 /// The knob sweeps 270°, from 7:30 to 4:30. femtovg angles start at 3 o'clock and grow
@@ -23,6 +24,13 @@ const SWEEP: f32 = 1.5 * PI;
 
 /// Vertical drag distance for the full range, in logical pixels.
 const DRAG_RANGE: f32 = 200.0;
+
+/// The light comes from the top left, like on the pads and screws: its direction, as an angle.
+const LIGHT: f32 = -0.75 * PI;
+/// The cap's flat top, as a fraction of its radius; the rest is the knurled skirt.
+const TOP: f32 = 0.74;
+/// Knurling: one ridge per this many logical px around the skirt.
+const RIDGE_PITCH: f32 = 3.0;
 
 #[derive(Lens)]
 pub struct Knob {
@@ -49,6 +57,7 @@ impl Knob {
         FMap: Fn(&Params) -> &P + Copy + 'static,
     {
         let param_base = ParamWidgetBase::new(cx, params, params_to_param);
+        let seed = wear::seed(param_base.name());
         let bipolar = (param_base.preview_normalized(0.0) - 0.5).abs() < 1e-4;
 
         Self {
@@ -80,6 +89,7 @@ impl Knob {
                     KnobFace {
                         value: value.get(cx),
                         bipolar,
+                        seed,
                     }
                     .build(cx, |_| {})
                     .hoverable(false);
@@ -141,6 +151,18 @@ impl View for Knob {
 struct KnobFace {
     value: f32,
     bipolar: bool,
+    /// Its wear, from the parameter's name.
+    seed: u32,
+}
+
+/// `color` lightened towards white (`amount` > 0) or darkened towards black (`amount` < 0).
+fn shade(color: vg::Color, amount: f32) -> vg::Color {
+    let channel = |c: f32| if amount >= 0.0 { c + (1.0 - c) * amount } else { c * (1.0 + amount) };
+    vg::Color::rgbaf(channel(color.r), channel(color.g), channel(color.b), color.a)
+}
+
+fn with_alpha(color: vg::Color, alpha: f32) -> vg::Color {
+    vg::Color::rgbaf(color.r, color.g, color.b, alpha)
 }
 
 impl View for KnobFace {
@@ -188,17 +210,154 @@ impl View for KnobFace {
             stroke_arc(canvas, origin.min(angle), origin.max(angle), accent);
         }
 
-        let mut path = vg::Path::new();
-        path.circle(center_x, center_y, cap_radius);
-        canvas.fill_path(&path, &vg::Paint::color(cap));
+        self.draw_cap(canvas, (center_x, center_y), cap_radius, angle, cap, cx.scale_factor());
 
+        // The pointer stays sharp, over a dark groove, as if engraved.
         let (sin, cos) = angle.sin_cos();
         let mut path = vg::Path::new();
         path.move_to(center_x + cos * cap_radius * 0.3, center_y + sin * cap_radius * 0.3);
         path.line_to(center_x + cos * cap_radius, center_y + sin * cap_radius);
+        let pointer_width = diameter * 2.0 / 32.0;
+        let mut groove = vg::Paint::color(vg::Color::rgbaf(0.0, 0.0, 0.0, 0.6));
+        groove.set_line_width(pointer_width + 1.5 * cx.scale_factor());
+        groove.set_line_cap(vg::LineCap::Round);
+        canvas.stroke_path(&path, &groove);
         let mut paint = vg::Paint::color(accent);
-        paint.set_line_width(diameter * 2.0 / 32.0);
+        paint.set_line_width(pointer_width);
         paint.set_line_cap(vg::LineCap::Round);
         canvas.stroke_path(&path, &paint);
+    }
+}
+
+impl KnobFace {
+    /// The cap in relief, lit from the top left: its shadow on the panel, a knurled skirt, a
+    /// domed top, then the wear. The knurling and the wear turn with the knob (`angle`), the
+    /// light does not. `scale` is the physical px per logical px.
+    fn draw_cap(
+        &self,
+        canvas: &mut Canvas,
+        (x, y): (f32, f32),
+        r: f32,
+        angle: f32,
+        cap: vg::Color,
+        scale: f32,
+    ) {
+        let (light_x, light_y) = (LIGHT.cos(), LIGHT.sin());
+        let circle = |radius: f32| {
+            let mut path = vg::Path::new();
+            path.circle(x, y, radius);
+            path
+        };
+        let line = |canvas: &mut Canvas, from: (f32, f32), to: (f32, f32), color, width: f32| {
+            let mut path = vg::Path::new();
+            path.move_to(from.0, from.1);
+            path.line_to(to.0, to.1);
+            let mut paint = vg::Paint::color(color);
+            paint.set_line_width(width);
+            canvas.stroke_path(&path, &paint);
+        };
+        // A point at `radius` from the centre, `turn` radians from the knob's pointer.
+        let at = |turn: f32, radius: f32| {
+            let (sin, cos) = (angle + turn).sin_cos();
+            (x + cos * radius, y + sin * radius)
+        };
+
+        // Shadow, cast away from the light. It stays inside the gap before the track.
+        let (shadow_x, shadow_y) = (x - light_x * r * 0.15, y - light_y * r * 0.15);
+        let shadow = vg::Paint::radial_gradient(
+            shadow_x,
+            shadow_y,
+            r * 0.85,
+            r * 1.3,
+            vg::Color::rgbaf(0.0, 0.0, 0.0, 0.7),
+            vg::Color::rgbaf(0.0, 0.0, 0.0, 0.0),
+        );
+        canvas.fill_path(&circle(r * 1.3), &shadow);
+
+        // Skirt: lit side to shadow side.
+        let skirt = vg::Paint::linear_gradient(
+            x + light_x * r,
+            y + light_y * r,
+            x - light_x * r,
+            y - light_y * r,
+            shade(cap, 0.14),
+            shade(cap, -0.5),
+        );
+        canvas.fill_path(&circle(r), &skirt);
+
+        // Knurling: a ridge catches the light on the lit side, falls dark on the other.
+        let ridges = ((2.0 * PI * r / scale) / RIDGE_PITCH).round().max(8.0) as usize;
+        for i in 0..ridges {
+            let turn = i as f32 * 2.0 * PI / ridges as f32;
+            let facing = (angle + turn - LIGHT).cos();
+            let color = if facing > 0.0 {
+                with_alpha(shade(cap, 0.35), 0.45 * facing)
+            } else {
+                vg::Color::rgbaf(0.0, 0.0, 0.0, -0.55 * facing)
+            };
+            line(canvas, at(turn, r * (TOP + 0.04)), at(turn, r * 0.97), color, 0.6 * scale);
+        }
+
+        // Top: domed, brightest towards the light, with a bevel (lit above, dark below).
+        let top = r * TOP;
+        let dome = vg::Paint::radial_gradient(
+            x + light_x * top * 0.35,
+            y + light_y * top * 0.35,
+            0.0,
+            top * 1.25,
+            shade(cap, 0.2),
+            shade(cap, -0.2),
+        );
+        canvas.fill_path(&circle(top), &dome);
+        let mut bevel = vg::Paint::linear_gradient(
+            x + light_x * top,
+            y + light_y * top,
+            x - light_x * top,
+            y - light_y * top,
+            with_alpha(shade(cap, 0.45), 0.8),
+            vg::Color::rgbaf(0.0, 0.0, 0.0, 0.6),
+        );
+        bevel.set_line_width(0.8 * scale);
+        canvas.stroke_path(&circle(top), &bevel);
+
+        // Wear. Grime packed against the top's edge, where no finger reaches.
+        let grime = vg::Paint::radial_gradient(
+            x,
+            y,
+            top * 0.55,
+            top,
+            vg::Color::rgbaf(0.0, 0.0, 0.0, 0.0),
+            vg::Color::rgbaf(0.05, 0.03, 0.02, 0.45),
+        );
+        canvas.fill_path(&circle(top), &grime);
+
+        let mut wear = Wear::new(self.seed);
+        let bare = shade(cap, 0.5);
+        // Scratches across the top.
+        for _ in 0..wear.range(2.0, 5.0) as usize {
+            let from = at(wear.range(0.0, 2.0 * PI), top * wear.range(0.1, 0.8));
+            let length = top * wear.range(0.3, 0.8);
+            let direction = wear.range(0.0, 2.0 * PI) + angle;
+            let to = (from.0 + direction.cos() * length, from.1 + direction.sin() * length);
+            line(canvas, from, to, with_alpha(bare, wear.range(0.15, 0.4)), 0.5 * scale);
+        }
+        // Chips off the skirt's edge: a sliver of bare plastic, on its outer rim.
+        for _ in 0..wear.range(1.0, 4.0) as usize {
+            let (from, width) = (wear.range(0.0, 2.0 * PI), wear.range(0.15, 0.45));
+            let depth = wear.range(0.8, 1.8) * scale;
+            let mut path = vg::Path::new();
+            path.arc(x, y, r, angle + from, angle + from + width, vg::Solidity::Hole);
+            let (inner_x, inner_y) = at(from + width / 2.0, (r - depth).max(0.0));
+            path.line_to(inner_x, inner_y);
+            path.close();
+            canvas.fill_path(&path, &vg::Paint::color(with_alpha(bare, 0.6)));
+        }
+        // Dust specks.
+        for _ in 0..wear.range(3.0, 8.0) as usize {
+            let (speck_x, speck_y) = at(wear.range(0.0, 2.0 * PI), top * wear.next().sqrt());
+            let mut path = vg::Path::new();
+            path.circle(speck_x, speck_y, wear.range(0.3, 0.7) * scale);
+            canvas.fill_path(&path, &vg::Paint::color(with_alpha(bare, wear.range(0.15, 0.35))));
+        }
     }
 }
