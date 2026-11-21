@@ -13,6 +13,8 @@ use crate::NUM_VOICES;
 const MAX_PENDING: usize = 64;
 /// Fade between the dry and the FX'd individual output when its toggle flips.
 const FX_TOGGLE_FADE_S: f32 = 0.01;
+/// Fade of a voice's Mute, short enough to feel instant without a click.
+const MUTE_FADE_S: f32 = 0.01;
 
 /// One sample of every output bus.
 pub struct Frame {
@@ -43,6 +45,9 @@ pub struct Engine {
     /// 0 = dry individual output, 1 = through its FX chain.
     fx_mix: [f32; NUM_VOICES],
     fx_mix_step: f32,
+    /// 1 = playing, 0 = muted.
+    mute_gain: [f32; NUM_VOICES],
+    mute_step: f32,
     pending: [PendingHit; MAX_PENDING],
     pending_len: usize,
 }
@@ -57,6 +62,8 @@ impl Engine {
             voice_fx: std::array::from_fn(|_| FxChain::new(sample_rate)),
             fx_mix: [0.0; NUM_VOICES],
             fx_mix_step: 1.0 / (FX_TOGGLE_FADE_S * sample_rate),
+            mute_gain: [1.0; NUM_VOICES],
+            mute_step: 1.0 / (MUTE_FADE_S * sample_rate),
             pending: [PendingHit::default(); MAX_PENDING],
             pending_len: 0,
         }
@@ -72,6 +79,7 @@ impl Engine {
             chain.set_sample_rate(sample_rate);
         }
         self.fx_mix_step = 1.0 / (FX_TOGGLE_FADE_S * sample_rate);
+        self.mute_step = 1.0 / (MUTE_FADE_S * sample_rate);
     }
 
     pub fn reset(&mut self) {
@@ -83,6 +91,7 @@ impl Engine {
             chain.reset();
         }
         self.fx_mix = [0.0; NUM_VOICES];
+        self.mute_gain = [1.0; NUM_VOICES];
         self.pending_len = 0;
     }
 
@@ -139,7 +148,18 @@ impl Engine {
 
     pub fn next_frame(&mut self, params: &SackParams) -> Frame {
         self.fire_due_hits();
-        let dry = self.voices.next_frame(params);
+        let mut dry = self.voices.next_frame(params);
+        // Muted before everything else, so it leaves the Master and the bleed too.
+        for (voice, sample) in dry.iter_mut().enumerate() {
+            let target = if params.muted(voice) { 0.0 } else { 1.0 };
+            let gain = &mut self.mute_gain[voice];
+            *gain = if target > *gain {
+                (*gain + self.mute_step).min(1.0)
+            } else {
+                (*gain - self.mute_step).max(0.0)
+            };
+            *sample *= *gain;
+        }
         let controls = FxControls::next(params);
 
         let mut outs = [[0.0; 2]; NUM_VOICES];
@@ -242,6 +262,22 @@ mod tests {
         assert!(lead > engine.voices.choke_lead(HIHAT, 0.7, GRAB_DEFAULT));
         engine.schedule_choke(HIHAT, 0.7, 0.3, 2_000);
         assert_eq!(engine.pending[0].delay, 2_000 - lead);
+    }
+
+    #[test]
+    fn mute_silences_every_bus_within_its_fade() {
+        let (mut engine, mut params) = engine_and_params();
+        params.kick.mute = nih_plug::prelude::BoolParam::new("Kick Mute", true);
+        engine.trigger(KICK, 1.0);
+        let fade = (MUTE_FADE_S * 48_000.0) as usize;
+        for _ in 0..fade {
+            engine.next_frame(&params);
+        }
+        for _ in 0..4_800 {
+            let frame = engine.next_frame(&params);
+            assert_eq!(frame.outs[KICK], [0.0; 2]);
+            assert!(frame.master[0].abs() < 1e-6, "the kick leaks into the Master");
+        }
     }
 
     #[test]

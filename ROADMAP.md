@@ -1,23 +1,23 @@
 # Development Roadmap - Sack The Drummer
 
-- [ ] **Phase 1: Foundation & Scaffolding**
+- [x] **Phase 1: Foundation & Scaffolding**
   - [x] Initialize Cargo project with `nih-plug` and `vizia` dependencies.
   - [x] Implement `Params` structure with Level + 3 parameters per voice (32 total) and global parameters.
   - [x] Configure Multi-Bus Audio Outputs (1 Master + 8 Individual Mono/Stereo tracks).
-  - [ ] Compile baseline project and verify multi-out capability in Ableton Live.
+  - [x] Compile baseline project and verify multi-out capability in Ableton Live.
 
-- [ ] **Phase 2: Lock-Free Sequencer Logic**
+- [x] **Phase 2: Lock-Free Sequencer Logic**
   - [x] Create internal 16-step grid structure for 4 patterns (A, B, C, D).
   - [x] Implement DAW MIDI note routing to trigger pattern switching.
   - [x] Build the atomic thread-safe communication layer between GUI state and `process()`.
   - [x] Implement host-synchronized timing (tracking song BPM and current 16th note step).
 
-- [ ] **Phase 3: DSP Pure Synthesis Engine**
+- [x] **Phase 3: DSP Pure Synthesis Engine**
   - [x] Implement Kick (Decay/Drive/Detonate) & Snare (Decay/Garageness/Slag) DSP models.
   - [x] Implement Hi-Hat (Opening/Pitch/Scraping) & Toms (Decay/Tension/Dislocate, Sub-Mutate) DSP models.
   - [x] Implement Cymbals (Crash: Grit-Buffer, Ride: Chop) & Tambourine/Shaker (Jangle/Rattle-Rust) DSP models.
   - [x] Implement Global FX chain (HPF/LPF, Saturation, Clipper, Room ambience, Groove, Artillery).
-  - [ ] Realism layer (always optional: every control at 0% keeps the rigid, dry TR-707 machine).
+  - [x] Realism layer (always optional: every control at 0% keeps the rigid, dry TR-707 machine).
     - [x] Audit velocity -> timbre mapping per voice (Kick, Crash, Ride first): velocity must shape the tone, not only the gain.
     - [x] Groove: Swing + Humanize on 3 axes (micro-timing, velocity, per-hit timbre variation as the synthesis "round robin": seeded jitter on pitch/decay/filter at each trigger).
     - [x] Kit stereo image / Overheads on the Master bus: fixed kit geometry -> per-voice pan + inter-mic delays, one global amount knob. Mic bleed (Master only, individual outs stay clean) may share the same geometric model.
@@ -53,11 +53,29 @@
     - [x] G7a - Scale keys in the header (75 / 100 / 125 / 150, applied on reopen), saved with the project.
     - [x] G7b - Brushed metal panel, rendered once to an offscreen image.
     - [x] G7c - Rust / grime overlay in the allowed zones, frame screws.
-    - [ ] G7d - Knobs: more relief, shaded and worn (every knob: voice rows, rack, OUT).
+    - [x] G7d - Knobs: more relief, shaded and worn (every knob: voice rows, rack, OUT).
     - [ ] G7e - The 5 decorative artefacts of the 4th knob slot.
-  - [ ] G8 - Polish: playhead LED afterglow, hover readouts, final checks in Ableton.
+  - [x] G8 - Polish: playhead LED afterglow, hover readouts, final checks in Ableton.
+    - [x] G8a - Playhead afterglow: the frame lights up at once and cools down as the playhead leaves.
+    - [x] G8b - Hover readouts (knobs and faders since G3 / G4): check them everywhere at 75 %.
+    - [x] G8c - Final checks in Ableton.
+    - [x] G8d - Playhead: no afterglow, the frame goes off as soon as the playhead moves on.
+    - [x] G8e - Voice mute: clicking a voice name mutes it (10 ms fade, automatable, saved);
+      the name glows like a neon tube while the voice plays.
 
 - [ ] **Phase 5: Refinement & Learning Consolidation**
-  - [ ] Test automation mapping in Ableton Live.
+  - [x] Test automation mapping in Ableton Live.
   - [ ] Profile real-time audio thread for performance optimization.
   - [ ] Complete `ABOUT_RUST.md` log detailing architecture lessons learned.
+
+- [ ] **Phase 6: Release** (making the plugin installable by other people)
+  - [x] License: GPL-3.0-or-later (required by nih-plug's VST3 bindings), `LICENSE` file at the root.
+  - [ ] Freeze what can never change after release: `VST3_CLASS_ID` and every parameter ID.
+  - [ ] Plugin metadata: `URL`, `EMAIL`, release version number.
+  - [ ] CLAP export next to VST3 (Bitwig, Reaper...; Logic stays out of reach without AU).
+  - [ ] macOS universal binary (Apple Silicon + Intel) with `bundle-universal`.
+  - [ ] Robustness: pluginval, 44.1 / 48 / 96 kHz, small and large buffers, offline render, a second DAW.
+  - [ ] macOS code signing and notarization (Apple Developer ID), or documented quarantine workaround.
+  - [ ] Windows build (GitHub Actions CI building macOS + Windows bundles).
+  - [ ] User-facing README: install section, controls manual, credits (OFL fonts).
+  - [ ] GitHub Release: zipped bundles (or `.pkg` installer) + release notes.

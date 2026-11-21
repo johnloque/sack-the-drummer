@@ -21,6 +21,7 @@ mod grime;
 mod knob;
 mod pad;
 mod panel;
+mod voice_switch;
 mod wear;
 mod worn;
 
@@ -29,6 +30,7 @@ use fx_toggle::FxToggle;
 use knob::Knob;
 use pad::{Mark, StepPad};
 use panel::Panel;
+use voice_switch::VoiceSwitch;
 use worn::WornLabel;
 
 use crate::params::SackParams;
@@ -127,6 +129,7 @@ type KnobSpec = (&'static str, FloatMap);
 struct VoiceRow {
     label: &'static str,
     fx_on_out: BoolMap,
+    mute: BoolMap,
     /// Up to 4 knobs; the 4th slot holds Grab or a decorative artefact.
     knobs: [Option<KnobSpec>; 4],
     level: FloatMap,
@@ -137,6 +140,7 @@ fn voice_rows() -> [VoiceRow; NUM_VOICES] {
         VoiceRow {
             label: "KICK",
             fx_on_out: |p| &p.kick.fx_on_out,
+            mute: |p| &p.kick.mute,
             knobs: [
                 Some(("DECAY", |p| &p.kick.decay)),
                 Some(("DRIVE", |p| &p.kick.drive)),
@@ -148,6 +152,7 @@ fn voice_rows() -> [VoiceRow; NUM_VOICES] {
         VoiceRow {
             label: "SNARE",
             fx_on_out: |p| &p.snare.fx_on_out,
+            mute: |p| &p.snare.mute,
             knobs: [
                 Some(("DECAY", |p| &p.snare.decay)),
                 Some(("GARAGE", |p| &p.snare.garageness)),
@@ -159,6 +164,7 @@ fn voice_rows() -> [VoiceRow; NUM_VOICES] {
         VoiceRow {
             label: "HI-HAT",
             fx_on_out: |p| &p.hihat.fx_on_out,
+            mute: |p| &p.hihat.mute,
             knobs: [
                 Some(("OPEN", |p| &p.hihat.opening)),
                 Some(("PITCH", |p| &p.hihat.pitch)),
@@ -170,6 +176,7 @@ fn voice_rows() -> [VoiceRow; NUM_VOICES] {
         VoiceRow {
             label: "H.TOM",
             fx_on_out: |p| &p.high_tom.fx_on_out,
+            mute: |p| &p.high_tom.mute,
             knobs: [
                 Some(("DECAY", |p| &p.high_tom.decay)),
                 Some(("TENSION", |p| &p.high_tom.tension)),
@@ -181,6 +188,7 @@ fn voice_rows() -> [VoiceRow; NUM_VOICES] {
         VoiceRow {
             label: "L.TOM",
             fx_on_out: |p| &p.low_tom.fx_on_out,
+            mute: |p| &p.low_tom.mute,
             knobs: [
                 Some(("DECAY", |p| &p.low_tom.decay)),
                 Some(("TENSION", |p| &p.low_tom.tension)),
@@ -192,6 +200,7 @@ fn voice_rows() -> [VoiceRow; NUM_VOICES] {
         VoiceRow {
             label: "CRASH",
             fx_on_out: |p| &p.crash.fx_on_out,
+            mute: |p| &p.crash.mute,
             knobs: [
                 Some(("DECAY", |p| &p.crash.decay)),
                 Some(("ABRASIV", |p| &p.crash.abrasiveness)),
@@ -203,6 +212,7 @@ fn voice_rows() -> [VoiceRow; NUM_VOICES] {
         VoiceRow {
             label: "RIDE",
             fx_on_out: |p| &p.ride.fx_on_out,
+            mute: |p| &p.ride.mute,
             knobs: [
                 Some(("DECAY", |p| &p.ride.decay)),
                 Some(("DIRT", |p| &p.ride.dirt)),
@@ -214,6 +224,7 @@ fn voice_rows() -> [VoiceRow; NUM_VOICES] {
         VoiceRow {
             label: "TAMB",
             fx_on_out: |p| &p.tambourine.fx_on_out,
+            mute: |p| &p.tambourine.mute,
             knobs: [
                 Some(("DECAY", |p| &p.tambourine.decay)),
                 Some(("JANGLE", |p| &p.tambourine.jangle)),
@@ -410,7 +421,7 @@ fn step_cell<V: View>(handle: Handle<'_, V>, step: usize) -> Handle<'_, V> {
 fn voice_row(cx: &mut Context, voice: usize, row: VoiceRow) {
     HStack::new(cx, |cx| {
         HStack::new(cx, |cx| {
-            WornLabel::new(cx, row.label).class("voice-label");
+            VoiceSwitch::new(cx, row.label, Data::params, row.mute);
             FxToggle::new(cx, Data::params, row.fx_on_out);
         })
         .class("voice-name");
@@ -479,6 +490,7 @@ mod tests {
         let mut bound = Vec::new();
         for row in voice_rows() {
             bound.push((row.fx_on_out)(&params).as_ptr());
+            bound.push((row.mute)(&params).as_ptr());
             bound.push((row.level)(&params).as_ptr());
             bound.extend(row.knobs.iter().flatten().map(|(_, map)| map(&params).as_ptr()));
         }
@@ -489,7 +501,7 @@ mod tests {
         let unique: HashSet<_> = bound.iter().collect();
         assert_eq!(unique.len(), bound.len(), "a parameter has two widgets");
         let all: HashSet<_> = params.param_map().into_iter().map(|(_, ptr, _)| ptr).collect();
-        assert_eq!(unique.len(), 56);
+        assert_eq!(unique.len(), 64);
         assert_eq!(unique, all.iter().collect(), "a parameter has no widget");
     }
 

@@ -47,6 +47,10 @@ fn fx_on_out(voice: &str) -> BoolParam {
     BoolParam::new(format!("{voice} FX on Out"), false)
 }
 
+fn mute(voice: &str) -> BoolParam {
+    BoolParam::new(format!("{voice} Mute"), false)
+}
+
 /// Range of the HPF and LPF cutoffs. At its end stop each filter is bypassed.
 pub const CUTOFF_MIN_HZ: f32 = 20.0;
 pub const CUTOFF_MAX_HZ: f32 = 20_000.0;
@@ -79,6 +83,9 @@ pub struct KickParams {
     /// always gets them).
     #[id = "fxout"]
     pub fx_on_out: BoolParam,
+    /// Silences the voice everywhere: its output, the Master and the other mics' bleed.
+    #[id = "mute"]
+    pub mute: BoolParam,
     /// Sub-bass tail length, short punk thud to long rave 808 sub.
     #[id = "decay"]
     pub decay: FloatParam,
@@ -99,6 +106,9 @@ pub struct SnareParams {
     /// always gets them).
     #[id = "fxout"]
     pub fx_on_out: BoolParam,
+    /// Silences the voice everywhere: its output, the Master and the other mics' bleed.
+    #[id = "mute"]
+    pub mute: BoolParam,
     /// Envelope length of both the oscillator snap and the noise tail.
     #[id = "decay"]
     pub decay: FloatParam,
@@ -119,6 +129,9 @@ pub struct HiHatParams {
     /// always gets them).
     #[id = "fxout"]
     pub fx_on_out: BoolParam,
+    /// Silences the voice everywhere: its output, the Master and the other mics' bleed.
+    #[id = "mute"]
+    pub mute: BoolParam,
     /// Choked tick to long sizzling open hat (acts as the hat's decay).
     #[id = "opening"]
     pub opening: FloatParam,
@@ -142,6 +155,9 @@ pub struct HighTomParams {
     /// always gets them).
     #[id = "fxout"]
     pub fx_on_out: BoolParam,
+    /// Silences the voice everywhere: its output, the Master and the other mics' bleed.
+    #[id = "mute"]
+    pub mute: BoolParam,
     /// Ring time of the resonant body.
     #[id = "decay"]
     pub decay: FloatParam,
@@ -162,6 +178,9 @@ pub struct LowTomParams {
     /// always gets them).
     #[id = "fxout"]
     pub fx_on_out: BoolParam,
+    /// Silences the voice everywhere: its output, the Master and the other mics' bleed.
+    #[id = "mute"]
+    pub mute: BoolParam,
     /// Sub-frequency decay and room.
     #[id = "decay"]
     pub decay: FloatParam,
@@ -182,6 +201,9 @@ pub struct CrashParams {
     /// always gets them).
     #[id = "fxout"]
     pub fx_on_out: BoolParam,
+    /// Silences the voice everywhere: its output, the Master and the other mics' bleed.
+    #[id = "mute"]
+    pub mute: BoolParam,
     /// Wash and fadeout length.
     #[id = "decay"]
     pub decay: FloatParam,
@@ -205,6 +227,9 @@ pub struct RideParams {
     /// always gets them).
     #[id = "fxout"]
     pub fx_on_out: BoolParam,
+    /// Silences the voice everywhere: its output, the Master and the other mics' bleed.
+    #[id = "mute"]
+    pub mute: BoolParam,
     /// Ring and decay of the cymbal body.
     #[id = "decay"]
     pub decay: FloatParam,
@@ -228,6 +253,9 @@ pub struct TambourineParams {
     /// always gets them).
     #[id = "fxout"]
     pub fx_on_out: BoolParam,
+    /// Silences the voice everywhere: its output, the Master and the other mics' bleed.
+    #[id = "mute"]
+    pub mute: BoolParam,
     /// Overall decay of the roll or hit.
     #[id = "decay"]
     pub decay: FloatParam,
@@ -334,6 +362,7 @@ impl Default for SackParams {
             kick: KickParams {
                 level: level("Kick"),
                 fx_on_out: fx_on_out("Kick"),
+                mute: mute("Kick"),
                 decay: percent("Kick Decay", 0.2),
                 drive: percent("Kick Drive", 0.0),
                 detonate: percent("Kick Detonate", 0.0),
@@ -341,6 +370,7 @@ impl Default for SackParams {
             snare: SnareParams {
                 level: level("Snare"),
                 fx_on_out: fx_on_out("Snare"),
+                mute: mute("Snare"),
                 decay: percent("Snare Decay", 0.3),
                 garageness: percent("Snare Garageness", 0.0),
                 slag: percent("Snare Slag/Shrapnel", 0.0),
@@ -348,6 +378,7 @@ impl Default for SackParams {
             hihat: HiHatParams {
                 level: level("Hi-Hat"),
                 fx_on_out: fx_on_out("Hi-Hat"),
+                mute: mute("Hi-Hat"),
                 opening: percent("Hi-Hat Opening", 0.2),
                 pitch: FloatParam::new(
                     "Hi-Hat Pitch",
@@ -366,6 +397,7 @@ impl Default for SackParams {
             high_tom: HighTomParams {
                 level: level("High Tom"),
                 fx_on_out: fx_on_out("High Tom"),
+                mute: mute("High Tom"),
                 decay: percent("High Tom Decay", 0.4),
                 tension: percent("High Tom Tension", 0.5),
                 dislocate: percent("High Tom Dislocate", 0.0),
@@ -373,6 +405,7 @@ impl Default for SackParams {
             low_tom: LowTomParams {
                 level: level("Low Tom"),
                 fx_on_out: fx_on_out("Low Tom"),
+                mute: mute("Low Tom"),
                 decay: percent("Low Tom Decay", 0.5),
                 tension: percent("Low Tom Tension", 0.5),
                 sub_mutate: percent("Low Tom Sub-Mutate", 0.0),
@@ -380,6 +413,7 @@ impl Default for SackParams {
             crash: CrashParams {
                 level: level("Crash"),
                 fx_on_out: fx_on_out("Crash"),
+                mute: mute("Crash"),
                 decay: percent("Crash Decay", 0.5),
                 abrasiveness: percent("Crash Abrasiveness", 0.0),
                 grit_buffer: percent("Crash Grit-Buffer", 0.0),
@@ -388,6 +422,7 @@ impl Default for SackParams {
             ride: RideParams {
                 level: level("Ride"),
                 fx_on_out: fx_on_out("Ride"),
+                mute: mute("Ride"),
                 decay: percent("Ride Decay", 0.5),
                 dirt: percent("Ride Dirt", 0.2),
                 chop: percent("Ride Chop/Gating", 0.0),
@@ -396,6 +431,7 @@ impl Default for SackParams {
             tambourine: TambourineParams {
                 level: level("Tambourine"),
                 fx_on_out: fx_on_out("Tambourine"),
+                mute: mute("Tambourine"),
                 decay: percent("Tambourine Decay", 0.3),
                 jangle: percent("Tambourine Jangle/Density", 0.3),
                 rattle_rust: percent("Tambourine Rattle-Rust", 0.0),
@@ -451,6 +487,20 @@ impl SackParams {
             .value()
     }
 
+    pub fn muted(&self, voice: usize) -> bool {
+        [
+            &self.kick.mute,
+            &self.snare.mute,
+            &self.hihat.mute,
+            &self.high_tom.mute,
+            &self.low_tom.mute,
+            &self.crash.mute,
+            &self.ride.mute,
+            &self.tambourine.mute,
+        ][voice]
+            .value()
+    }
+
     /// The Grab knob of a voice with a choke step (`GRAB_DEFAULT` for the others).
     pub fn grab(&self, voice: usize) -> f32 {
         match voice {
@@ -468,7 +518,7 @@ mod tests {
     use std::collections::HashSet;
 
     #[test]
-    fn level_three_params_and_fx_toggle_per_voice_and_unique_ids() {
+    fn level_three_params_fx_toggle_and_mute_per_voice_and_unique_ids() {
         let params = SackParams::default();
         let map = params.param_map();
         let ids: HashSet<_> = map.iter().map(|(id, _, _)| id.as_str()).collect();
@@ -480,11 +530,12 @@ mod tests {
             let chokes = matches!(prefix, "hihat" | "crash" | "ride");
             assert_eq!(
                 count,
-                5 + chokes as usize,
-                "{prefix} should expose Level + 3 parameters + FX on Out (+ Grab)"
+                6 + chokes as usize,
+                "{prefix} should expose Level + 3 parameters + FX on Out + Mute (+ Grab)"
             );
             assert!(ids.contains(format!("{prefix}_level").as_str()));
             assert!(ids.contains(format!("{prefix}_fxout").as_str()));
+            assert!(ids.contains(format!("{prefix}_mute").as_str()));
             assert_eq!(ids.contains(format!("{prefix}_grab").as_str()), chokes);
         }
     }

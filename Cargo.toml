@@ -4,7 +4,7 @@ version = "0.1.0"
 edition = "2021"
 authors = ["johnloque"]
 description = "Pure-DSP industrial rave rock drum machine (VST3, 8 multi-outs)"
-license = "Proprietary"
+license = "GPL-3.0-or-later"
 
 [workspace]
 members = ["xtask"]

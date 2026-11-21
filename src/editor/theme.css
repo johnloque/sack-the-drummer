@@ -182,11 +182,27 @@ label.voice-name {
   child-top: 1s;
   child-bottom: 1s;
 }
+/* The voice name is its mute switch (voice_switch.rs): a neon tube, glowing while the voice
+ * plays, off (dull print, no halo) while it is muted. */
+voice-switch {
+  width: 1s;
+  height: 30px;
+}
 .voice-label {
   width: 1s;
   height: 30px;
   child-top: 1s;
   child-bottom: 1s;
+  color: #8a8176;
+}
+voice-switch.on .voice-label {
+  color: #d8d0c4;
+}
+voice-switch:hover .voice-label {
+  color: #a39a8e;
+}
+voice-switch.on:hover .voice-label {
+  color: #ece6da;
 }
 /* FX on Out (G4): "● FX", like a camcorder's REC overlay. Lit = orange, off = dull ring. */
 fx-toggle {
