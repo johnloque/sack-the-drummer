@@ -2,7 +2,6 @@
 
 **Sack The Drummer** est un plugin de boîte à rythme VST3 / CLAP codé en Rust avec les frameworks `nih-plug` et `vizia`. 
 
-Conçu spécifiquement pour le genre **Industrial Rave Rock**, ce plugin vise à remplacer un batteur traditionnel par une machine de guerre sonore polyvalente.
 
 ## ✨ Fonctionnalités clés
 
