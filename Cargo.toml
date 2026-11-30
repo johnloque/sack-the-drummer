@@ -3,8 +3,9 @@ name = "sack_the_drummer"
 version = "0.1.0"
 edition = "2021"
 authors = ["johnloque"]
-description = "Pure-DSP industrial rave rock drum machine (VST3, 8 multi-outs)"
+description = "Pure-DSP industrial rave rock drum machine with 8 multi-outs"
 license = "GPL-3.0-or-later"
+repository = "https://github.com/johnloque/sack-the-drummer"
 
 [workspace]
 members = ["xtask"]

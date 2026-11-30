@@ -70,12 +70,22 @@
 
 - [ ] **Phase 6: Release** (making the plugin installable by other people)
   - [x] License: GPL-3.0-or-later (required by nih-plug's VST3 bindings), `LICENSE` file at the root.
-  - [ ] Freeze what can never change after release: `VST3_CLASS_ID` and every parameter ID.
-  - [ ] Plugin metadata: `URL`, `EMAIL`, release version number.
-  - [ ] CLAP export next to VST3 (Bitwig, Reaper...; Logic stays out of reach without AU).
+  - [x] Freeze what can never change after release: `VST3_CLASS_ID`, `CLAP_ID` and every parameter ID.
+  - [x] Plugin metadata: `URL`, `EMAIL`, release version number (0.1.0, private beta).
+  - [x] CLAP export next to VST3 (Bitwig, Reaper...; Logic stays out of reach without AU).
+    - [ ] clap-validator 0.4.1: 32 passed, 4 failed, all in nih-plug's CLAP wrapper, not in our code:
+      `state-invalid-random` (a corrupt state's length prefix is allocated unchecked -> abort) and
+      3 x `state-reproducibility-*` (the params rescan after a state load is sent later, from the
+      main thread, so the validator misses it). Fix in a nih-plug fork, or wait for upstream.
+    - [ ] Check the CLAP in a real host (Reaper or Bitwig).
   - [ ] macOS universal binary (Apple Silicon + Intel) with `bundle-universal`.
   - [ ] Robustness: pluginval, 44.1 / 48 / 96 kHz, small and large buffers, offline render, a second DAW.
+  - [ ] MIDI controller mapping in Ableton (MIDI Map mode): a voice knob, a Level fader, a rack knob,
+    a bipolar Pitch (full range), a voice mute on a toggle pad; the GUI follows, the mappings survive
+    a save / reopen; pads playing the A-D pattern notes switch patterns during playback.
+    Steps and accents are not parameters, so they cannot be mapped.
   - [ ] macOS code signing and notarization (Apple Developer ID), or documented quarantine workaround.
+    - [x] Quarantine workaround documented in the README (`xattr`), enough for the private beta.
   - [ ] Windows build (GitHub Actions CI building macOS + Windows bundles).
-  - [ ] User-facing README: install section, controls manual, credits (OFL fonts).
+  - [x] User-facing README: install section, controls manual, credits (OFL fonts).
   - [ ] GitHub Release: zipped bundles (or `.pkg` installer) + release notes.

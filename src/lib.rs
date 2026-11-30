@@ -59,8 +59,8 @@ impl Default for SackTheDrummer {
 impl Plugin for SackTheDrummer {
     const NAME: &'static str = "Sack The Drummer";
     const VENDOR: &'static str = "johnloque";
-    const URL: &'static str = "";
-    const EMAIL: &'static str = "";
+    const URL: &'static str = "https://github.com/johnloque/sack-the-drummer";
+    const EMAIL: &'static str = "michel-capot@live.fr";
     const VERSION: &'static str = env!("CARGO_PKG_VERSION");
 
     // Instrument: no audio input, stereo Master + 8 stereo per-voice outputs.
@@ -246,10 +246,26 @@ impl SackTheDrummer {
     }
 }
 
+// Like the VST3 class ID, the CLAP ID is saved in projects: never change it after a release.
+impl ClapPlugin for SackTheDrummer {
+    const CLAP_ID: &'static str = "com.johnloque.sack-the-drummer";
+    const CLAP_DESCRIPTION: Option<&'static str> = Some(env!("CARGO_PKG_DESCRIPTION"));
+    const CLAP_MANUAL_URL: Option<&'static str> = Some(Self::URL);
+    const CLAP_SUPPORT_URL: Option<&'static str> =
+        Some("https://github.com/johnloque/sack-the-drummer/issues");
+    const CLAP_FEATURES: &'static [ClapFeature] = &[
+        ClapFeature::Instrument,
+        ClapFeature::DrumMachine,
+        ClapFeature::Drum,
+        ClapFeature::Stereo,
+    ];
+}
+
 impl Vst3Plugin for SackTheDrummer {
     const VST3_CLASS_ID: [u8; 16] = *b"SackTheDrummer01";
     const VST3_SUBCATEGORIES: &'static [Vst3SubCategory] =
         &[Vst3SubCategory::Instrument, Vst3SubCategory::Drum];
 }
 
+nih_export_clap!(SackTheDrummer);
 nih_export_vst3!(SackTheDrummer);
